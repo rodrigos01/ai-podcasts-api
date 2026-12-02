@@ -82,6 +82,30 @@ describe("parseAgentTurn", () => {
   });
 });
 
+describe("parseAgentTurn backchannel", () => {
+  const previous = { speaker: "Ruiz", text: "I think the best part is what they left out. It stayed with me." };
+  const injected = "Ruiz: I think the best part is |hm| what they left out. It stayed |right| with me.";
+
+  it("accepts the other speaker's previous turn with reactions injected, followed by the speaker's own turn", () => {
+    const parsed = parseAgentTurn(`${injected}\n\nPenny: Funny, same for me.`, "Penny", previous);
+    expect(parsed.turn).toEqual({ speaker: "Penny", text: "Funny, same for me." });
+    expect(parsed.reaction).toBe("I think the best part is |hm| what they left out. It stayed |right| with me.");
+  });
+
+  it("is not a backchannel when nothing was injected", () => {
+    const parsed = parseAgentTurn(`Ruiz: ${previous.text}\n\nPenny: Same.`, "Penny", previous);
+    expect(parsed.reaction).toBeUndefined();
+  });
+
+  it("rejects changed words, a reaction at the very start or end, a missing own turn, and no previous turn", () => {
+    expect(() => parseAgentTurn("Ruiz: I think the best part is |hm| what they kept in.\n\nPenny: Hm.", "Penny", previous)).toThrow(/changed/);
+    expect(() => parseAgentTurn(`Ruiz: |hm| ${previous.text}\n\nPenny: Hm.`, "Penny", previous)).toThrow(/very start or end/);
+    expect(() => parseAgentTurn(`Ruiz: ${previous.text} |hm|\n\nPenny: Hm.`, "Penny", previous)).toThrow(/very start or end/);
+    expect(() => parseAgentTurn(injected, "Penny", previous)).toThrow(/own labelled turn/);
+    expect(() => parseAgentTurn(`${injected}\n\nPenny: x`, "Penny", undefined)).toThrow(/another speaker's label/);
+  });
+});
+
 describe("pacing", () => {
   it("moves from continue to wrap to final to stop as the word range is reached", () => {
     expect(pacing(99, target)).toBe("continue");
@@ -176,6 +200,22 @@ describe("runAgentConversation", () => {
     spy.mockRestore();
   });
 
+  it("records a backchannel in the other speaker's turn and tells them what was recorded", async () => {
+    // Ruiz's reply is a backchannel on Penny's turn plus his own turn
+    const replies = {
+      Penny: ["The diary ends in the middle of a sentence.", words(150)],
+      Ruiz: ["Penny: The diary ends in the |wait, really?| middle of a sentence.\n\nRuiz: Okay, go on."],
+    };
+    const fake = fakeSpeak(replies);
+    const result = await runAgentConversation({ podcast, episode, wordTarget: target, seats: seats(), speak: fake.speak });
+    expect(result.transcript.startsWith("Penny: The diary ends in the |wait, really?| middle of a sentence.\n\nRuiz: Okay, go on.")).toBe(true);
+    const third = fake.calls[2]!;
+    expect(third.who).toBe("Penny");
+    expect(third.prompt).toContain("Ruiz: Okay, go on.");
+    expect(third.prompt).toContain("reacted over you");
+    expect(third.prompt).toContain("|wait, really?|");
+  });
+
   it("continues a host's stored conversation from their earlier episodes", async () => {
     const s = seats();
     s[0].interactionId = "host-chain";
@@ -224,6 +264,13 @@ describe("agent system instruction", () => {
     const guest = buildAgentSystemInstruction(pod, person("g", "Ruiz"), false);
     expect(guest).toContain("Your bio: Ruiz persona");
     expect(guest).not.toContain("Penny");
+  });
+  it("asks for varied turn lengths with short single-sentence turns as the norm, and teaches the backchannel format", () => {
+    const text = buildAgentSystemInstruction(pod, person("h", "Penny"), true);
+    expect(text).toContain("short, single-sentence turns are not just acceptable but expected");
+    expect(text).toContain("Vary the length of your turns");
+    expect(text).toContain("previous turn word for word");
+    expect(text).not.toContain("puts a few words of the other speaker");
   });
   it("is identical across episodes of the show for a host", () => {
     expect(buildAgentSystemInstruction(pod, person("h", "Penny"), true)).toBe(

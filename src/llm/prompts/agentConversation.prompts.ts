@@ -5,7 +5,7 @@ import type { Source } from "../../schemas/source.schema";
 import type { PriorEpisode } from "../../utils/episodeHistory";
 import { splitKnowledgeNotes } from "../../utils/agentBriefs";
 import { buildEpisodeHistoryBlock, extraInstructionsSection } from "./episodeHistory.prompts";
-import { NATURAL_SPEECH_SECTION, TAGS_SECTION, sourceBlock, type WordTarget } from "./scriptGeneration.prompts";
+import { NATURAL_SPEECH_SECTION, TAGS_WITHOUT_BACKCHANNEL, sourceBlock, type WordTarget } from "./scriptGeneration.prompts";
 
 /** The marker a speaker puts at the end of the episode's last turn. */
 export const END_MARKER = "[[END]]";
@@ -22,6 +22,20 @@ you were in is your own shared history with the listeners. Let it show naturally
 something left open, but never contradict what those episodes established, don't re-cover their ground unless this episode's topics \
 call for it, and don't reuse an earlier episode's structure, beats, jokes or phrasing to build this one. The show's catchphrases \
 (greetings, sign-offs, segment names) can be reused as they were. Don't recap earlier episodes unless the structure asks for it.`;
+
+/**
+ * How a speaker reacts over the other one. The writer of a single script
+ * injects the reaction into their own turn; a speaker who only writes their own
+ * turn instead rewrites the other's previous turn with the reaction in it.
+ */
+export const BACKCHANNEL_SECTION = `- Backchanneling: to react over the other speaker while they are talking, instead of waiting for your turn, you \
+can slip a very short reaction into their previous turn, written between pipes inside it. To do it, start your reply with \
+the other speaker's label and a colon, then their previous turn word for word, exactly as you received it, with your \
+reaction or reactions injected between pipes in the middle of it, then a blank line, then your own label and a colon and \
+your own turn as usual. Everything in their turn that is not between your pipes must stay exactly as it was: don't \
+change, shorten or add words of theirs. The pipes carry what you say, overlapping with them, so keep each one to a few \
+words, and never put one at the very start or the very end of their turn. Use it only where a real person would cut in, \
+most turns have no backchannel, and when you don't use it you write only your own turn, with no label at all.`;
 
 /**
  * The system instruction of one speaker. It is the same for every episode of a
@@ -54,7 +68,7 @@ said, written as "Label: their words". A message can end with a note in square b
 comes from the studio, only you see it, it is never said out loud and you never mention it.
 
 Reply with only your next turn: the words you say, in the show's language${languageLine}, as plain text, with no speaker \
-label, no quotation marks, no brackets or other decoration around it. Optionally add a second line "Style: " followed by \
+label (except when you backchannel, see below), no quotation marks, no brackets or other decoration around it. Optionally add a second line "Style: " followed by \
 delivery directions for that turn (see the Style lines rule below). Say what you would say next in the conversation and \
 stop: don't write the other speaker's reply, don't narrate and don't summarize. Every turn must contain spoken words.
 
@@ -70,15 +84,17 @@ haven't, and don't recite your material like a presentation: it comes up when it
 
 Unless the podcast description or structure above says otherwise, the tone is light and conversational, with banter and \
 chemistry between the speakers. Don't turn the episode into a lecture: educational exposition belongs only in shows that \
-explicitly ask for it. Keep the conversation natural and dynamic, the way real people talk. There is no set length for a \
-turn: quick reactions, interjections and one-line replies mix with longer stretches when you are telling a story or making a \
-point. Don't pad a turn to make it longer. Don't end every turn with a question, and keep your own opinions, humor and \
-way of talking: you are an individual, not a mirror of the other speaker, and if your persona would disagree, you disagree.
+explicitly ask for it. Keep the conversation natural and dynamic, the way real people talk. Vary the length of your turns a lot, \
+from one turn to the next: short, single-sentence turns are not just acceptable but expected. A quick reaction, a \
+one-line answer, a short question, a half-finished thought or a few words are what most turns of a real conversation \
+are, and a turn of one sentence or less should be common. Longer stretches are the exception, for when you are telling \
+a story or making a point, and afterwards you go back to short turns. Never let consecutive turns have the same size or \
+shape, and don't pad a turn to make it longer. Don't end every turn with a question, and keep your own opinions, humor \
+and way of talking: you are an individual, not a mirror of the other speaker, and if your persona would disagree, you \
+disagree.
 ${NATURAL_SPEECH_SECTION}
-${TAGS_SECTION}
-- In your turns, |backchanneling| puts a few words of the other speaker, overlapping with yours, inside your turn. \
-Never use it as the first or last words of a turn, and never put anything but a very short reaction in it. It is the \
-only way another voice appears in your turn.
+${TAGS_WITHOUT_BACKCHANNEL}
+${BACKCHANNEL_SECTION}
 
 The following rules must be followed:
 - Never invent verifiable details. Every name, date, age, number, place, title, quote and factual claim has to come from \
@@ -168,6 +184,12 @@ ${start}`;
 /** What the other speaker said, as the next message to a speaker. */
 export function buildTurnMessage(otherLabel: string, text: string, producerNote?: string): string {
   return `${otherLabel}: ${text}${producerNote ? `\n\n${producerNote}` : ""}`;
+}
+
+/** Tells a speaker what the other one slipped into their last turn, so their own record of it matches the recording. */
+export function buildReactionNote(otherLabel: string, recordedTurn: string): string {
+  return `[Producer: while you were speaking, ${otherLabel} reacted over you. As recorded, your last turn went: "${recordedTurn}" \
+Never mention this note.]`;
 }
 
 export const WRAP_UP_NOTE = `[Producer: the episode has reached its minimum length. Start bringing it to its natural close: finish the \

@@ -2,6 +2,7 @@ import { generatePlainTextWithId, PreviousInteractionNotFoundError } from "../..
 import {
   buildAgentBriefMessage,
   buildEpisodeOverMessage,
+  buildReactionNote,
   buildTurnMessage,
   END_MARKER,
   FINAL_NOTE,
@@ -53,16 +54,63 @@ export function extractEnd(raw: string): { text: string; ended: boolean } {
   return { text: raw.split(END_MARKER).join("").trim(), ended };
 }
 
+/** The text with every |reaction| removed and all whitespace gone: what is left is only the original speaker's words. */
+function spokenSkeleton(text: string): string {
+  return text.replace(/\|[^|]*\|/g, "").replace(/\s+/g, "");
+}
+
+export interface ParsedReply {
+  turn: ScriptTurn;
+  ended: boolean;
+  /** The other speaker's previous turn rewritten with this speaker's |reactions| injected, when they backchanneled. */
+  reaction?: string;
+}
+
 /**
- * Reads a speaker's reply as their one turn. The label is added here (the speaker
- * is told to write none, and one they did write is dropped), so a reply that
- * contains another speaker's label, i.e. lines written for the other side, is
- * rejected instead of guessed at; the caller asks again.
+ * Reads a speaker's reply: their one turn, optionally preceded by the other
+ * speaker's previous turn rewritten with a backchannel injected. The label of
+ * their own turn is added here (they are told to write none, and one they
+ * did write is dropped). A reply that starts with the other speaker's label is a
+ * backchannel: it must repeat the previous turn word for word except for the
+ * |reactions|, none of them at its very start or end, and be followed by the
+ * speaker's own labelled turn. Anything else with another speaker's label in it,
+ * i.e. lines written for the other side, is rejected instead of guessed at; the
+ * caller asks again.
  */
-export function parseAgentTurn(raw: string, label: string): { turn: ScriptTurn; ended: boolean } {
+export function parseAgentTurn(
+  raw: string,
+  label: string,
+  previous?: { speaker: string; text: string },
+): ParsedReply {
   const { text, ended } = extractEnd(raw);
+  if (!text) throw new Error(`${label} replied with nothing`);
   const ownPrefix = `${label}:`;
-  const body = text.startsWith(ownPrefix) ? text.slice(ownPrefix.length).trim() : text;
+  const startsOwn = text.startsWith(ownPrefix);
+  const lead = startsOwn ? null : matchLabelPrefix(text);
+
+  if (lead) {
+    const otherLabel = lead.replace(/:\s*$/, "");
+    if (!previous || otherLabel !== previous.speaker) {
+      throw new Error(`${label}'s reply starts with another speaker's label "${otherLabel}"`);
+    }
+    const parts = parseScriptTurns(text);
+    if (parts.length !== 2 || parts[0]!.speaker !== previous.speaker || parts[1]!.speaker !== label) {
+      throw new Error(`${label}'s backchannel must be ${previous.speaker}'s previous turn, then ${label}'s own labelled turn`);
+    }
+    const reaction = parts[0]!.text.trim();
+    if (spokenSkeleton(reaction) !== spokenSkeleton(previous.text)) {
+      throw new Error(`${label}'s backchannel changed ${previous.speaker}'s words instead of only injecting reactions`);
+    }
+    if (reaction.startsWith("|") || reaction.endsWith("|")) {
+      throw new Error(`${label}'s backchannel is at the very start or end of ${previous.speaker}'s turn`);
+    }
+    const own = cleanScriptTurns([parts[1]!]);
+    if (own.length !== 1) throw new Error(`${label} gave no spoken words after the backchannel`);
+    validateTurnTags(own);
+    return { turn: own[0]!, ended, ...(reaction !== previous.text.trim() ? { reaction } : {}) };
+  }
+
+  const body = startsOwn ? text.slice(ownPrefix.length).trim() : text;
   if (!body) throw new Error(`${label} replied with nothing`);
   const otherLabel = matchLabelPrefix(body);
   if (otherLabel) throw new Error(`${label}'s reply starts with another speaker's label "${otherLabel.trim()}"`);
@@ -188,6 +236,8 @@ export async function runAgentConversation(input: ConversationInput): Promise<Co
   const wrapNotified = new Set<string>();
   let keepGoing = false;
   let ended = false;
+  // What the last speaker slipped into the previous turn, for the speaker it was slipped into.
+  let reactionNote: string | undefined;
 
   while (turns.length < MAX_TURNS) {
     const state = pacing(words, input.wordTarget);
@@ -205,7 +255,15 @@ export async function runAgentConversation(input: ConversationInput): Promise<Co
     }
 
     const other = seatAfter(seats, current);
-    const reply = await takeTurn(input, speak, current, other, lastTurn(), note);
+    const reply = await takeTurn(input, speak, current, other, lastTurn(), [note, reactionNote]);
+    reactionNote = undefined;
+    if (reply.reaction) {
+      // The recording keeps the other speaker's turn with the reaction in it.
+      const previousTurn = lastTurn()!;
+      words += countWords(reply.reaction) - countWords(previousTurn.text);
+      previousTurn.text = reply.reaction;
+      reactionNote = buildReactionNote(current.label, reply.reaction);
+    }
     turns.push(reply.turn);
     words += countWords(reply.turn.text);
 
@@ -268,11 +326,11 @@ async function takeTurn(
   seat: AgentSeat,
   other: AgentSeat,
   previous: Turn | undefined,
-  note: string | undefined,
-): Promise<{ turn: Turn; ended: boolean }> {
+  notes: (string | undefined)[],
+): Promise<ParsedReply> {
   let lastError: unknown;
   for (let attempt = 1; attempt <= MAX_TURN_ATTEMPTS; attempt++) {
-    const message = buildMessage(input, seat, other, previous, note);
+    const message = buildMessage(input, seat, other, previous, notes.filter(Boolean).join("\n\n") || undefined);
     try {
       // A retry continues from the same point: the failed reply was never chained on.
       const result = await speak({
@@ -280,10 +338,10 @@ async function takeTurn(
         prompt: message,
         ...(seat.interactionId ? { previousInteractionId: seat.interactionId } : {}),
       });
-      const parsed = parseAgentTurn(result.text, seat.label);
+      const parsed = parseAgentTurn(result.text, seat.label, previous);
       seat.interactionId = result.interactionId;
       seat.briefed = true;
-      return { turn: parsed.turn, ended: parsed.ended };
+      return parsed;
     } catch (err) {
       if (err instanceof PreviousInteractionNotFoundError && !seat.briefed && seat.interactionId) {
         // The host's stored conversation is gone (past its retention): start theirs over with

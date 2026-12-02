@@ -78,7 +78,7 @@ tags, which stay limited to the mouth sounds listed below.
  * The tags, Style lines and backchanneling a TTS script can use. Shared with the
  * multi-agent speakers (agentConversation.prompts.ts), who write the same lines.
  */
-export const TAGS_SECTION = `You can use the following tags to make the conversation more realistic:
+const TAGS_AND_BACKCHANNEL = `You can use the following tags to make the conversation more realistic:
 
 - Non vocal bursts: angle brackets are only for simple non verbal sounds a speaker can make with their mouth, \
 written as one or two words, such as <laughs>, <gasps> or <sighs>. The only other tag that works is <claps>. \
@@ -102,6 +102,10 @@ Will be rendered by the TTS engine as the active speaker saying "I think the mos
 what they didn't say.", then the other speaker overlapping with "How so?", then the active speaker finishing with \
 "Because it's not just what's seen. It's what's felt."
 `;
+
+export const TAGS_SECTION = TAGS_AND_BACKCHANNEL;
+/** The tags and Style lines without the single-writer backchanneling rule, for speakers who write only their own turn. */
+export const TAGS_WITHOUT_BACKCHANNEL = TAGS_AND_BACKCHANNEL.slice(0, TAGS_AND_BACKCHANNEL.indexOf("- Backchanneling:")).trimEnd();
 
 /**
  * A single system instruction that writes BOTH speakers' lines itself —
