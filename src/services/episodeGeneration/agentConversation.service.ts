@@ -34,8 +34,13 @@ export const MAX_TURNS = 900;
 export const CHECKPOINT_EVERY_TURNS = 1;
 /** A call that hasn't answered by then is treated as a failed attempt (one was seen hanging for minutes with no timeout). */
 export const SPEAK_TIMEOUT_MS = 150_000;
-/** A speaker ending the episode below this share of the minimum length is told to keep going. */
-export const EARLY_END_RATIO = 0.6;
+/**
+ * An end marker is only honoured once the episode reached this share of the minimum length; before that
+ * the speaker is overruled and the other one told to keep going. It has to be the whole minimum: a lower
+ * bar let a guest close a live episode at 63% of it (and on a show whose structure says when it ends,
+ * the speakers stop where the structure does, not where the length target does).
+ */
+export const EARLY_END_RATIO = 1;
 /** The conversation is cut off at this multiple of the maximum if nobody closed it. */
 export const HARD_STOP_RATIO = 1.1;
 /**
@@ -91,6 +96,10 @@ export function parseAgentTurn(
 ): ParsedReply {
   const { text, ended } = extractEnd(raw);
   if (!text) throw new Error(`${label} replied with nothing`);
+  // A producer note is for the speaker only: one echoed or discussed in the reply would be spoken aloud.
+  if (/\[\s*Producer\b|\bProducer note\b/i.test(text)) {
+    throw new Error(`${label}'s reply mentions or repeats a producer note`);
+  }
   const ownPrefix = `${label}:`;
   const startsOwn = text.startsWith(ownPrefix);
   const lead = startsOwn ? null : matchLabelPrefix(text);

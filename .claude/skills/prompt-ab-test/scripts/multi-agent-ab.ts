@@ -54,8 +54,10 @@ const SHOW: PodcastCreateInput = {
     "Master describes what is happening and voices every other character in the scene, the player says or does " +
     "something, and when the outcome is uncertain the Game Master calls for an Awkward Check, rolling a twenty-sided " +
     "die out loud and saying the result. Each round raises the social stakes, never the physical ones: no combat and " +
-    "no danger. After about a dozen rounds the Game Master closes the scene, gives the player a Cringe Score out of " +
-    "ten with a one-line verdict, and signs off.",
+    "no danger. The game runs for as many rounds as the episode's length needs, dozens of them for a full episode, so " +
+    "the situation keeps spiraling and branching into new awkward scenes instead of resolving early. Only when the " +
+    "episode's time is nearly up does the Game Master close the scene, give the player a Cringe Score out of ten with " +
+    "a one-line verdict, and sign off.",
   hosts: [
     {
       name: "Marlowe Finch",

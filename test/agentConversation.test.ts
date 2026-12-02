@@ -76,6 +76,10 @@ describe("parseAgentTurn", () => {
     expect(() => parseAgentTurn("  ", "Penny")).toThrow();
     expect(() => parseAgentTurn(`<${words(12)}>`, "Penny")).toThrow(/angle-bracket/);
   });
+  it("rejects a reply that mentions or repeats a producer note", () => {
+    expect(() => parseAgentTurn("Fine. [Producer: No Producer note, so no .] Just the words.", "Penny")).toThrow(/producer note/);
+    expect(() => parseAgentTurn("I got a Producer note about it.", "Penny")).toThrow(/producer note/);
+  });
   it("extractEnd removes the marker wherever it is", () => {
     expect(extractEnd(`Bye ${END_MARKER}`)).toEqual({ text: "Bye", ended: true });
     expect(extractEnd("Bye")).toEqual({ text: "Bye", ended: false });
@@ -265,6 +269,10 @@ describe("agent system instruction", () => {
     const guest = buildAgentSystemInstruction(pod, person("g", "Ruiz"), false);
     expect(guest).toContain("Your bio: Ruiz persona");
     expect(guest).not.toContain("Penny");
+  });
+  it("tells a guest that the host opens, runs and closes the show, and a host nothing of the kind", () => {
+    expect(buildAgentSystemInstruction(pod, person("g", "Ruiz"), false)).toContain("You are the guest: the host runs the show");
+    expect(buildAgentSystemInstruction(pod, person("h", "Penny"), true)).not.toContain("You are the guest");
   });
   it("asks for varied turn lengths with short single-sentence turns as the norm, and teaches the backchannel format", () => {
     const text = buildAgentSystemInstruction(pod, person("h", "Penny"), true);
