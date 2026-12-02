@@ -25,8 +25,15 @@ import { buildTranscript } from "./transcriptBuilder";
 export const MAX_TURN_ATTEMPTS = 3;
 /** A safety net against a conversation that never ends. */
 export const MAX_TURNS = 900;
-/** The conversation is checkpointed (and its progress reported) every this many turns. */
-export const CHECKPOINT_EVERY_TURNS = 6;
+/**
+ * The conversation is checkpointed (and its progress and settled transcript
+ * persisted for early playback, see agentEpisode.service.ts) after every turn.
+ * Every turn, not every few: the persisted transcript must never be ahead of the
+ * checkpoint a resumed run would continue from.
+ */
+export const CHECKPOINT_EVERY_TURNS = 1;
+/** A call that hasn't answered by then is treated as a failed attempt (one was seen hanging for minutes with no timeout). */
+export const SPEAK_TIMEOUT_MS = 150_000;
 /** A speaker ending the episode below this share of the minimum length is told to keep going. */
 export const EARLY_END_RATIO = 0.6;
 /** The conversation is cut off at this multiple of the maximum if nobody closed it. */
@@ -151,15 +158,23 @@ export interface SpeakRequest {
 /** The one model call of a turn; replaceable so the loop can be tested without the API. */
 export type Speak = (request: SpeakRequest) => Promise<{ text: string; interactionId: string }>;
 
-export const speakWithGemini: Speak = ({ systemInstruction, prompt, previousInteractionId }) =>
-  generatePlainTextWithId({
-    systemInstruction,
-    prompt,
-    thinkingLevel: TURN_THINKING_LEVEL,
-    // Kept server-side so the speaker's next call (and, for a host, their next episode) can continue from it.
-    store: true,
-    ...(previousInteractionId ? { previousInteractionId } : {}),
+export const speakWithGemini: Speak = ({ systemInstruction, prompt, previousInteractionId }) => {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`Gemini call timed out after ${SPEAK_TIMEOUT_MS / 1000}s`)), SPEAK_TIMEOUT_MS);
   });
+  return Promise.race([
+    generatePlainTextWithId({
+      systemInstruction,
+      prompt,
+      thinkingLevel: TURN_THINKING_LEVEL,
+      // Kept server-side so the speaker's next call (and, for a host, their next episode) can continue from it.
+      store: true,
+      ...(previousInteractionId ? { previousInteractionId } : {}),
+    }),
+    timeout,
+  ]).finally(() => clearTimeout(timer));
+};
 
 export interface ConversationInput {
   podcast: Podcast;
@@ -169,7 +184,7 @@ export interface ConversationInput {
   seats: [AgentSeat, AgentSeat];
   /** The checkpoint to continue from, when this run replaces one that was lost. */
   resume?: AgentRun | null;
-  /** Called every `CHECKPOINT_EVERY_TURNS` turns, and once before the first. */
+  /** Called every `CHECKPOINT_EVERY_TURNS` turns, and once before the first (not on a resume). */
   onCheckpoint?: (run: AgentRun, wordCount: number) => Promise<void>;
   speak?: Speak;
 }

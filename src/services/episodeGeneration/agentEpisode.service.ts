@@ -9,6 +9,8 @@ import type { PriorEpisode } from "../../utils/episodeHistory";
 import { runAgentConversation, type AgentSeat, type Speak } from "./agentConversation.service";
 import { defaultAgentContinuityDeps, hostEpisodes, openHostChain, type AgentContinuityDeps } from "./agentContinuity";
 import { speakerLabel, type Cast, type Speaker } from "./speakerSelection";
+import { sealedChunksSoFar } from "./chunker";
+import { buildTranscript } from "./transcriptBuilder";
 
 export interface AgentEpisodeInput {
   podcast: Podcast;
@@ -93,5 +95,42 @@ export async function generateAgentEpisode(input: AgentEpisodeInput): Promise<Ag
     transcript: result.transcript,
     wordCount: result.wordCount,
     hostInteractionIds: Object.fromEntries(Object.entries(result.interactionIds).filter(([id]) => hostIds.has(id))),
+  };
+}
+
+/**
+ * What to write on the episode each time a turn lands, so a listener can start
+ * before the conversation ends: the checkpoint (`agentRun`), the progress, and
+ * the transcript and sealed TTS chunks of the turns that are final. The latest
+ * turn is not final yet: the next speaker can still slip a backchannel into it
+ * (agentConversation.service.ts), so it is withheld until another turn follows.
+ * Sealed chunks are every chunk but the last of the settled transcript
+ * (`sealedChunksSoFar`), and only once both speakers have spoken; the first one
+ * flips the episode to "streamable". The final write replaces all of this with
+ * the whole transcript (orchestrator.ts).
+ */
+export function buildAgentProgressPatch(
+  run: AgentRun,
+  wordCount: number,
+  wordTarget: WordTarget,
+): Partial<Episode> {
+  const settled = run.turns.slice(0, -1);
+  const patch: Partial<Episode> = {
+    agentRun: run,
+    progress: { stage: "conversation", currentWordCount: wordCount, targetWordRange: wordTarget },
+  };
+  if (settled.length === 0) return patch;
+
+  const transcript = buildTranscript(
+    settled.map((turn) => ({ speakerName: turn.speaker, text: turn.text, style: turn.style })),
+  );
+  const bothSpoke = new Set(settled.map((turn) => turn.speaker)).size >= 2;
+  const sealed = bothSpoke ? sealedChunksSoFar(transcript) : [];
+  return {
+    ...patch,
+    transcript,
+    ...(sealed.length > 0
+      ? { ttsChunks: sealed, status: "streamable" as const, audioComplete: false, audioDurationSeconds: null }
+      : {}),
   };
 }

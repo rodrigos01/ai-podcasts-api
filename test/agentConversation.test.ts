@@ -226,7 +226,7 @@ describe("runAgentConversation", () => {
     expect(calls[0]!.prompt).toContain("earlier episodes of this show are already in this conversation");
   });
 
-  it("checkpoints before the first turn and every few turns, and a resumed run carries on from there", async () => {
+  it("checkpoints before the first turn and after every turn, and a resumed run carries on from there", async () => {
     const checkpoints: { turns: number; run: unknown }[] = [];
     const first = fakeSpeak({ Penny: Array(10).fill(words(10)), Ruiz: Array(10).fill(words(10)) });
     // run until the 6th turn's checkpoint, then lose the run there
@@ -239,9 +239,10 @@ describe("runAgentConversation", () => {
         },
       }),
     ).rejects.toThrow("lease lost");
-    expect(checkpoints.map((c) => c.turns)).toEqual([0, 6]);
+    // once before the first turn, then after every turn
+    expect(checkpoints.map((c) => c.turns)).toEqual([0, 1, 2, 3, 4, 5, 6]);
 
-    const saved = checkpoints[1]!.run as never;
+    const saved = checkpoints[6]!.run as never;
     const resumed = fakeSpeak({ Penny: [`${words(100)} ${END_MARKER}`], Ruiz: [] });
     const result = await runAgentConversation({
       podcast, episode, wordTarget: target, seats: seats(), speak: resumed.speak, resume: saved,

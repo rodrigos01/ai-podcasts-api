@@ -32,7 +32,7 @@ import { createPodcast, getPodcast } from "../../../../src/data/podcast.reposito
 import type { Episode, EpisodeCreateInput } from "../../../../src/schemas/episode.schema";
 import type { PodcastCreateInput } from "../../../../src/schemas/podcast.schema";
 import { presentAgentDrafts, prepareAgentEpisode } from "../../../../src/services/agentDrafts.service";
-import { generateAgentEpisode } from "../../../../src/services/episodeGeneration/agentEpisode.service";
+import { buildAgentProgressPatch, generateAgentEpisode } from "../../../../src/services/episodeGeneration/agentEpisode.service";
 import { withContinuity } from "../../../../src/services/episodeGeneration/continuity";
 import { selectCast } from "../../../../src/services/episodeGeneration/speakerSelection";
 import { generateSuggestions } from "../../../../src/services/episodeWizard.service";
@@ -136,15 +136,19 @@ async function generateAgent(label: string, podcastId: string, episodeId: string
     log(label, `start (multi-agent, ${priorEpisodes.length} prior episodes)`);
     const result = await generateAgentEpisode({
       podcast, episode, cast, sources: [], wordTarget, priorEpisodes,
+      // A run that was stopped carries on from its checkpoint, as the orchestrator does.
+      resume: episode.agentRun ?? null,
       checkpoint: async (run, words) => {
-        log(label, `${run.turns.length} turns, ${words} words`);
-        await patch({ agentRun: run, progress: { stage: "conversation", currentWordCount: words, targetWordRange: wordTarget } });
+        if (run.turns.length % 6 === 0) log(label, `${run.turns.length} turns, ${words} words`);
+        await patch(buildAgentProgressPatch(run, words, wordTarget));
       },
     });
     await patch({
       ...ready({ transcript: result.transcript, wordCount: result.wordCount, interactionId: null }),
       agentInteractionIds: result.hostInteractionIds,
       agentRun: null,
+      audioComplete: false,
+      audioDurationSeconds: null,
     });
     log(label, `done: ${result.wordCount} words (target ${wordTarget.min}-${wordTarget.max}) in ${Math.round((Date.now() - t0) / 1000)}s`);
   } catch (err) {

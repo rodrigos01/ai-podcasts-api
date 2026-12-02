@@ -26,7 +26,7 @@ import { usesInteractionContext, withContinuity } from "./continuity";
 import { needsContinuityNotes } from "../../utils/continuityNotes";
 import { MAX_HISTORY_EPISODES } from "../../constants/episodeHistory";
 import { selectCast } from "./speakerSelection";
-import { generateAgentEpisode } from "./agentEpisode.service";
+import { buildAgentProgressPatch, generateAgentEpisode } from "./agentEpisode.service";
 import { isMultiAgent } from "../../utils/multiAgent";
 import { otherSplitParts, resolveGuestVoice, resolveHostVoice } from "./voiceResolution.service";
 import { chunkTranscript } from "./chunker";
@@ -77,7 +77,8 @@ export async function runEpisodeGeneration(podcastId: string, episodeId: string)
     const resume = isMultiAgent(podcast) ? (episode.agentRun ?? null) : null;
 
     if (resume) {
-      await patch({ status: "generating", error: null });
+      // The transcript and sealed chunks it already persisted stay: listeners may be playing them.
+      await patch({ error: null });
     } else {
       // Wipe any previous attempt's transcript/chunks/cached audio before
       // doing anything else. A no-op for a brand-new episode (already in
@@ -163,11 +164,9 @@ export async function runEpisodeGeneration(podcastId: string, episodeId: string)
             wordTarget,
             priorEpisodes,
             resume,
-            checkpoint: (run, currentWordCount) =>
-              patch({
-                agentRun: run,
-                progress: { stage: "conversation", currentWordCount, targetWordRange: wordTarget },
-              }),
+            // Every turn: the checkpoint, and the settled transcript with its sealed chunks so a
+            // listener can start before the conversation ends (buildAgentProgressPatch).
+            checkpoint: (run, currentWordCount) => patch(buildAgentProgressPatch(run, currentWordCount, wordTarget)),
           });
           return {
             transcript: result.transcript,
@@ -226,6 +225,10 @@ export async function runEpisodeGeneration(podcastId: string, episodeId: string)
       // A multi-agent episode's hosts' conversations, which their next episodes continue from.
       ...("agentInteractionIds" in script ? { agentInteractionIds: script.agentInteractionIds, agentRun: null } : {}),
       status: "ready",
+      // A multi-agent episode sealed its chunks as it went and withheld the last one until now,
+      // so its audio can't be complete yet; harmless for any other episode (already false).
+      audioComplete: false,
+      audioDurationSeconds: null,
       progress: { stage: "done", currentWordCount: script.wordCount, targetWordRange: wordTarget },
       error: null,
     });
