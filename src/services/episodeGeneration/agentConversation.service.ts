@@ -2,7 +2,9 @@ import { generatePlainTextWithId, PreviousInteractionNotFoundError } from "../..
 import {
   buildAgentBriefMessage,
   buildEpisodeOverMessage,
+  buildProgressNote,
   buildReactionNote,
+  buildRejectionNote,
   buildTurnMessage,
   END_MARKER,
   FINAL_NOTE,
@@ -278,8 +280,13 @@ export async function runAgentConversation(input: ConversationInput): Promise<Co
       wrapNotified.add(current.person.id);
     }
 
+    // Before the closing stage every speaker is told how far along the episode is.
+    const progress =
+      state === "continue"
+        ? buildProgressNote(current.isHost, Math.min(99, Math.floor((words / input.wordTarget.min) * 100)))
+        : undefined;
     const other = seatAfter(seats, current);
-    const reply = await takeTurn(input, speak, current, other, lastTurn(), [note, reactionNote]);
+    const reply = await takeTurn(input, speak, current, other, lastTurn(), [note, reactionNote, progress]);
     reactionNote = undefined;
     if (reply.reaction) {
       // The recording keeps the other speaker's turn with the reaction in it.
@@ -353,8 +360,10 @@ async function takeTurn(
   notes: (string | undefined)[],
 ): Promise<ParsedReply> {
   let lastError: unknown;
+  let rejection: string | undefined;
   for (let attempt = 1; attempt <= MAX_TURN_ATTEMPTS; attempt++) {
-    const message = buildMessage(input, seat, other, previous, notes.filter(Boolean).join("\n\n") || undefined);
+    const allNotes = [...notes, rejection ? buildRejectionNote(rejection) : undefined];
+    const message = buildMessage(input, seat, other, previous, allNotes.filter(Boolean).join("\n\n") || undefined);
     try {
       // A retry continues from the same point: the failed reply was never chained on.
       const result = await speak({
@@ -362,7 +371,14 @@ async function takeTurn(
         prompt: message,
         ...(seat.interactionId ? { previousInteractionId: seat.interactionId } : {}),
       });
-      const parsed = parseAgentTurn(result.text, seat.label, previous);
+      let parsed: ParsedReply;
+      try {
+        parsed = parseAgentTurn(result.text, seat.label, previous);
+      } catch (err) {
+        // Tell the speaker why on the retry (an API failure, unlike this, says nothing about their reply).
+        rejection = err instanceof Error ? err.message : String(err);
+        throw err;
+      }
       seat.interactionId = result.interactionId;
       seat.briefed = true;
       return parsed;

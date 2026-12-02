@@ -197,6 +197,27 @@ export function buildReactionNote(otherLabel: string, recordedTurn: string): str
 Never mention this note.]`;
 }
 
+/**
+ * Sent with every message before the closing stage. The speakers can't gauge how long the episode has been
+ * going, and without it a guest says goodbye within a few minutes and the host closes the show early (seen
+ * live: sign-offs from a third of the way in, and a verdict at 60%), after which they stall until the
+ * minimum length is reached.
+ */
+export function buildProgressNote(isHost: boolean, percent: number): string {
+  return isHost
+    ? `[Producer: the episode is about ${percent}% of the way through its length. Keep the show going: don't close it, \
+give a final verdict or sign off yet. Keep escalating and move on to new situations the structure allows. Never \
+mention this note.]`
+    : `[Producer: the episode is about ${percent}% of the way through its length, nowhere near the end. Don't say \
+goodbye, thank anyone for having you or sign off: keep playing, and the host closes the show when it is time. Never \
+mention this note.]`;
+}
+
+/** Sent with a retry, so the speaker learns why the last reply was rejected. */
+export function buildRejectionNote(reason: string): string {
+  return `[Producer: your previous reply was rejected: ${reason}. Reply again with only your own turn. Never mention this note.]`;
+}
+
 export const WRAP_UP_NOTE = `[Producer: the episode has reached its minimum length. Start bringing it to its natural close: finish the \
 thread you are on, give the show's closing if it has one, and when the conversation is really done, end your turn with ${END_MARKER}. \
 Never mention this note.]`;

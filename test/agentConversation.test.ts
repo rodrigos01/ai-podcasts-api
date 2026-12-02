@@ -144,7 +144,7 @@ describe("runAgentConversation", () => {
     expect(r1!.previousInteractionId).toBeUndefined();
 
     // later turns only carry what the other said, and continue the speaker's own conversation
-    expect(p2!.prompt).toBe(`Ruiz: ${words(30)}`);
+    expect(p2!.prompt.startsWith(`Ruiz: ${words(30)}`)).toBe(true);
     expect(p2!.previousInteractionId).toBe(p1!.returned);
 
     expect(result.transcript.startsWith(`Penny: ${words(30)}\n\nRuiz: ${words(30)}`)).toBe(true);
@@ -175,6 +175,27 @@ describe("runAgentConversation", () => {
     expect(calls.some((c) => c.prompt.includes("length limit"))).toBe(true);
     // 100 + 100 reaches the maximum, the third turn is the closing one, and 300 is past 110% of it
     expect(result.turnCount).toBe(3);
+  });
+
+  it("tells each speaker how far along the episode is before the closing stage, the guest to hold off goodbyes", async () => {
+    const { speak, calls } = fakeSpeak({ Penny: [words(30), words(80)], Ruiz: [words(30)] });
+    await runAgentConversation({ podcast, episode, wordTarget: target, seats: seats(), speak });
+    expect(calls[0]!.prompt).toContain("0% of the way through");
+    expect(calls[0]!.prompt).toContain("don't close it");
+    expect(calls[1]!.who).toBe("Ruiz");
+    expect(calls[1]!.prompt).toContain("30% of the way through");
+    expect(calls[1]!.prompt).toContain("Don't say goodbye");
+    // once the minimum is reached the wrap-up note takes over
+    expect(calls.find((c) => c.prompt.includes("minimum length"))!.prompt).not.toContain("of the way through");
+  });
+
+  it("tells a speaker on the retry why their reply was rejected", async () => {
+    const spy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { speak, calls } = fakeSpeak({ Penny: ["Ruiz: nope", words(150)], Ruiz: [] });
+    await runAgentConversation({ podcast, episode, wordTarget: target, seats: seats(), speak });
+    expect(calls[0]!.prompt).not.toContain("was rejected");
+    expect(calls[1]!.prompt).toContain("your previous reply was rejected: Penny's reply starts with another speaker's label");
+    spy.mockRestore();
   });
 
   it("ignores an ending far below the target and tells the other speaker to go on", async () => {
