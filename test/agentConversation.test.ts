@@ -155,7 +155,7 @@ describe("runAgentConversation", () => {
     expect(p2!.prompt).toContain(`Penny: ${words(30)}\n\nRuiz: ${words(30)}\n\nWrite your next turn.`);
 
     expect(result.transcript.startsWith(`Penny: ${words(30)}\n\nRuiz: ${words(30)}`)).toBe(true);
-    expect(result.turnCount).toBe(5);
+    expect(result.turnCount).toBe(6); // Penny closes on her third turn, and Ruiz answers once more
   });
 
   it("puts the episode's continuity notes in both speakers' brief", async () => {
@@ -168,19 +168,34 @@ describe("runAgentConversation", () => {
     expect(calls[1]!.prompt).toContain("NOTE-ABOUT-EPISODE-TWO");
   });
 
-  it("tells each speaker once when the minimum is reached, and the closing speaker's marker ends the episode", async () => {
+  it("tells the host to close at the minimum and the guest to follow, once each; the guest then gets one parting turn", async () => {
     const { speak, calls } = fakeSpeak({
       Penny: [words(60), words(30), `${words(30)} ${END_MARKER}`],
-      Ruiz: [words(60), words(30), "OK"],
+      Ruiz: [words(60), words(30), `${words(5)} ${END_MARKER}`],
     });
     const result = await runAgentConversation({ podcast, episode, wordTarget: target, seats: seats(), speak });
-    // 60+60=120 words after two turns: the wrap-up note goes to Penny, then Ruiz, once each
-    const notes = calls.filter((c) => c.prompt.includes("minimum length")).map((c) => c.who);
-    expect(notes).toEqual(["Penny", "Ruiz"]);
-    expect(result.transcript.endsWith(words(30))).toBe(true);
+    // 60+60=120 words after two turns: Penny is told to close, Ruiz that the host will close it, once each
+    expect(calls.filter((c) => c.prompt.includes("minimum length")).map((c) => c.who)).toEqual(["Penny"]);
+    expect(calls.filter((c) => c.prompt.includes("the host will close it")).map((c) => c.who)).toEqual(["Ruiz"]);
+    // Penny's closing turn ends the show, and Ruiz is asked for his parting words and nothing after that
+    const last = calls[calls.length - 1]!;
+    expect(last.who).toBe("Ruiz");
+    expect(last.prompt).toContain("the host has just closed the show");
+    expect(result.turnCount).toBe(6);
     expect(result.transcript).not.toContain(END_MARKER);
-    // nothing is sent after the last line: there is no conversation to complete
-    expect(calls[calls.length - 1]!.who).toBe("Penny");
+    expect(result.transcript.endsWith(words(5))).toBe(true);
+  });
+
+  it("only a host closes the show: a guest's end marker is dropped and the conversation goes on", async () => {
+    const { speak, calls } = fakeSpeak({
+      Penny: [words(60), words(60), `${words(30)} ${END_MARKER}`],
+      Ruiz: [words(60), `${words(30)} ${END_MARKER}`, "x"],
+    });
+    const result = await runAgentConversation({ podcast, episode, wordTarget: target, seats: seats(), speak });
+    // Ruiz's marker (at 180 words, past the minimum) changed nothing: Penny spoke again, and closed the show herself
+    expect(calls.map((c) => c.who).slice(0, 5)).toEqual(["Penny", "Ruiz", "Penny", "Ruiz", "Penny"]);
+    expect(result.transcript).not.toContain(END_MARKER);
+    expect(calls[calls.length - 1]!.prompt).toContain("the host has just closed the show");
   });
 
   it("sends a closing-turn note at the maximum and cuts the conversation off if nobody ends it", async () => {
@@ -221,7 +236,7 @@ describe("runAgentConversation", () => {
     const result = await runAgentConversation({ podcast, episode, wordTarget: target, seats: seats(), speak });
     expect(calls[1]!.who).toBe("Ruiz");
     expect(calls[1]!.prompt).toContain("much shorter than its target");
-    expect(result.turnCount).toBe(5); // Penny (ignored ending), Ruiz, Penny, Ruiz, Penny (ends)
+    expect(result.turnCount).toBe(6); // Penny (ignored ending), Ruiz, Penny, Ruiz, Penny (closes), Ruiz (parting)
   });
 
   it("asks again from the same point when a reply is not a clean turn, and fails after the attempts", async () => {
@@ -279,7 +294,7 @@ describe("runAgentConversation", () => {
     expect(resumed.calls[0]!.who).toBe("Penny");
     expect(resumed.calls[0]!.prompt).toContain(`Ruiz: ${words(10)}\n\nWrite your next turn.`);
     expect(resumed.calls[0]!.prompt.split(`Penny: ${words(10)}`).length - 1).toBe(3);
-    expect(result.turnCount).toBe(7);
+    expect(result.turnCount).toBe(8); // seven turns, then the guest's parting turn
   });
 });
 

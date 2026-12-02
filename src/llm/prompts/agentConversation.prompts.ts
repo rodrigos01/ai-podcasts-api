@@ -66,8 +66,13 @@ ${isHost ? "" : `You are the guest: the host runs the show. Follow the host's le
 runs its segments, scores or verdicts and closes it, and you never open, wrap up, sign off, announce results or thank \
 the audience for the host. You only react and take part until the host does those things.
 
-`}When the episode is over, which the studio tells you through a Producer note, end your last turn with ${END_MARKER} on its \
-own line after your words. Never use it otherwise.
+`}${
+    isHost
+      ? `When you close the show, which the studio tells you through a Producer note, end that turn with ${END_MARKER} on its own \
+line after your words. Never use it otherwise. Only the host closes the show.`
+      : `Only the host closes the show. After the host has closed it, the studio asks you through a Producer note for your own \
+parting words, and you end that turn with ${END_MARKER} on its own line after your words. Never use it otherwise.`
+  }
 
 What you know: your persona${isHost ? "" : " (your bio)"}, the brief of this episode with the sources and briefing it gives you, what has been said \
 aloud in the conversation so far${isHost ? ", and the notes on the show's earlier episodes in the brief, when it has them" : ""}. Nothing else: you \
@@ -201,12 +206,21 @@ export function buildRejectionNote(reason: string): string {
   return `[Producer: your previous reply was rejected: ${reason}. Reply again with only your own turn. Never mention this note.]`;
 }
 
+/** To the host at the minimum length: only a host closes the show (an end marker from a guest is dropped). */
 export const WRAP_UP_NOTE = `[Producer: the episode has reached its minimum length. Start bringing it to its natural close: finish the \
-thread you are on, give the show's closing if it has one, and when the conversation is really done, end your turn with ${END_MARKER}. \
+thread you are on, then give the show's closing the way its structure says, and end that turn with ${END_MARKER}. \
 Never mention this note.]`;
 
-export const FINAL_NOTE = `[Producer: the episode has hit its length limit. This is the closing turn: say your goodbye, and end your \
-turn with ${END_MARKER}. Never mention this note.]`;
+export const FINAL_NOTE = `[Producer: the episode has hit its length limit. This turn must close the show the way its structure says, \
+and end with ${END_MARKER}. Never mention this note.]`;
+
+/** To the guest once the show is near its end (their cue to follow the host's lead, not to close anything). */
+export const GUEST_NEAR_END_NOTE = `[Producer: the episode is nearing its end, and the host will close it. Keep playing as yourself and follow \
+the host's lead. Never mention this note.]`;
+
+/** To the speaker who answers the host's closing: their one last turn. */
+export const PARTING_NOTE = `[Producer: the host has just closed the show. Give your own short parting words, a line or two, in your own \
+voice, and end that turn with ${END_MARKER}. Never mention this note.]`;
 
 export const KEEP_GOING_NOTE = `[Producer: the episode is much shorter than its target, so it can't end yet. Keep going with the topics \
 not yet covered. Never mention this note.]`;

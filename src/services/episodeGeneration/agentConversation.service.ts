@@ -5,7 +5,9 @@ import {
   buildRejectionNote,
   END_MARKER,
   FINAL_NOTE,
+  GUEST_NEAR_END_NOTE,
   KEEP_GOING_NOTE,
+  PARTING_NOTE,
   WRAP_UP_NOTE,
 } from "../../llm/prompts/agentConversation.prompts";
 import type { WordTarget } from "../../llm/prompts/scriptGeneration.prompts";
@@ -268,19 +270,25 @@ export async function runAgentConversation(input: ConversationInput): Promise<Co
   const wrapNotified = new Set<string>();
   let keepGoing = false;
   let ended = false;
+  // A host has closed the show: the other speaker gets one last turn, then the episode is over.
+  let hostClosed = false;
 
   while (turns.length < MAX_TURNS) {
     const state = pacing(words, input.wordTarget);
-    if (state === "stop") break;
+    if (state === "stop" && !hostClosed) break;
 
+    // Only a host closes the show: the guest is told to follow the host's lead, and an end marker from a guest
+    // is dropped (a guest ended a live episode mid-scene at the length limit, with the host never closing).
     let note: string | undefined;
-    if (keepGoing) {
+    if (hostClosed) {
+      note = PARTING_NOTE;
+    } else if (keepGoing) {
       note = KEEP_GOING_NOTE;
       keepGoing = false;
     } else if (state === "final") {
-      note = FINAL_NOTE;
+      note = current.isHost ? FINAL_NOTE : GUEST_NEAR_END_NOTE;
     } else if (state === "wrap" && !wrapNotified.has(current.person.id)) {
-      note = WRAP_UP_NOTE;
+      note = current.isHost ? WRAP_UP_NOTE : GUEST_NEAR_END_NOTE;
       wrapNotified.add(current.person.id);
     }
 
@@ -310,12 +318,16 @@ export async function runAgentConversation(input: ConversationInput): Promise<Co
       throw new Error(`The conversation stalled: ${STALL_WINDOW_TURNS} turns added fewer than ${STALL_MIN_WORDS} words`);
     }
 
-    if (reply.ended) {
+    if (hostClosed) {
+      ended = true; // the parting turn is the last one, with or without the marker
+      break;
+    }
+    if (reply.ended && current.isHost) {
       if (words >= input.wordTarget.min * EARLY_END_RATIO) {
-        ended = true;
-        break;
+        hostClosed = true; // the other speaker answers once more
+      } else {
+        keepGoing = true; // too early: the marker is dropped and the other speaker is told to go on
       }
-      keepGoing = true; // too early: the marker is dropped and the other speaker is told to go on
     }
 
     current = other;
