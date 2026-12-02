@@ -68,6 +68,10 @@ export function extractEnd(raw: string): { text: string; ended: boolean } {
   return { text: raw.split(END_MARKER).join("").trim(), ended };
 }
 
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 /** The text with every |reaction| removed and all whitespace gone: what is left is only the original speaker's words. */
 function spokenSkeleton(text: string): string {
   return text.replace(/\|[^|]*\|/g, "").replace(/\s+/g, "");
@@ -111,7 +115,8 @@ export function parseAgentTurn(
     if (!previous || otherLabel !== previous.speaker) {
       throw new Error(`${label}'s reply starts with another speaker's label "${otherLabel}"`);
     }
-    const parts = parseScriptTurns(text);
+    // The two parts are on consecutive lines (the stop sequence ends a reply at a blank line).
+    const parts = parseScriptTurns(text.replace(new RegExp(`(?<!\\n)\\n(?=${escapeRegExp(label)}:)`), "\n\n"));
     if (parts.length !== 2 || parts[0]!.speaker !== previous.speaker || parts[1]!.speaker !== label) {
       throw new Error(`${label}'s backchannel must be ${previous.speaker}'s previous turn, then ${label}'s own labelled turn`);
     }
@@ -179,6 +184,12 @@ export const speakWithGemini: Speak = ({ systemInstruction, prompt, previousInte
       systemInstruction,
       prompt,
       thinkingLevel: TURN_THINKING_LEVEL,
+      // A turn is one paragraph (a Style line and a backchannel are separated by a single newline).
+      // Without a stop, a reply to a message ending in a producer note carried on by itself, writing the
+      // other speaker's lines and its own further turns (and a goodbye), all stored in the speaker's own
+      // conversation: 9-13 outputs per call in a probe, one with the stop.
+      stopSequences: ["\n\n"],
+      firstOutputOnly: true,
       // Kept server-side so the speaker's next call (and, for a host, their next episode) can continue from it.
       store: true,
       ...(previousInteractionId ? { previousInteractionId } : {}),

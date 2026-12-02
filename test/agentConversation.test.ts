@@ -9,6 +9,7 @@ import {
   type Speak,
   type SpeakRequest,
 } from "../src/services/episodeGeneration/agentConversation.service";
+import { readFirstOutputText } from "../src/llm/geminiClient";
 import { buildAgentSystemInstruction, END_MARKER } from "../src/llm/prompts/agentConversation.prompts";
 import type { Episode } from "../src/schemas/episode.schema";
 import type { Person } from "../src/schemas/person.schema";
@@ -96,6 +97,12 @@ describe("parseAgentTurn backchannel", () => {
     expect(parsed.reaction).toBe("I think the best part is |hm| what they left out. It stayed |right| with me.");
   });
 
+  it("also accepts the two parts on consecutive lines, the format the speakers are asked for", () => {
+    const parsed = parseAgentTurn(`${injected}\nPenny: Funny, same for me.`, "Penny", previous);
+    expect(parsed.turn).toEqual({ speaker: "Penny", text: "Funny, same for me." });
+    expect(parsed.reaction).toContain("|hm|");
+  });
+
   it("is not a backchannel when nothing was injected", () => {
     const parsed = parseAgentTurn(`Ruiz: ${previous.text}\n\nPenny: Same.`, "Penny", previous);
     expect(parsed.reaction).toBeUndefined();
@@ -177,14 +184,15 @@ describe("runAgentConversation", () => {
     expect(result.turnCount).toBe(3);
   });
 
-  it("tells each speaker how far along the episode is before the closing stage, the guest to hold off goodbyes", async () => {
+  it("tells each speaker how far along the episode is before the closing stage, the guest to keep playing", async () => {
     const { speak, calls } = fakeSpeak({ Penny: [words(30), words(80)], Ruiz: [words(30)] });
     await runAgentConversation({ podcast, episode, wordTarget: target, seats: seats(), speak });
     expect(calls[0]!.prompt).toContain("0% of the way through");
-    expect(calls[0]!.prompt).toContain("don't close it");
+    expect(calls[0]!.prompt).toContain("keep the closing for later");
     expect(calls[1]!.who).toBe("Ruiz");
     expect(calls[1]!.prompt).toContain("30% of the way through");
-    expect(calls[1]!.prompt).toContain("Don't say goodbye");
+    expect(calls[1]!.prompt).toContain("the scene is only getting started");
+    expect(calls[1]!.prompt).not.toMatch(/goodbye|sign off/i);
     // once the minimum is reached the wrap-up note takes over
     expect(calls.find((c) => c.prompt.includes("minimum length"))!.prompt).not.toContain("of the way through");
   });
@@ -300,11 +308,29 @@ describe("agent system instruction", () => {
     expect(text).toContain("short, single-sentence turns are not just acceptable but expected");
     expect(text).toContain("Vary the length of your turns");
     expect(text).toContain("previous turn word for word");
+    expect(text).toContain("very next line");
     expect(text).not.toContain("puts a few words of the other speaker");
   });
   it("is identical across episodes of the show for a host", () => {
     expect(buildAgentSystemInstruction(pod, person("h", "Penny"), true)).toBe(
       buildAgentSystemInstruction(pod, person("h", "Penny"), true),
     );
+  });
+});
+
+describe("readFirstOutputText", () => {
+  it("reads the first model output, not the last one that output_text holds", () => {
+    const steps = [
+      { type: "user_input", content: [{ type: "text", text: "in" }] },
+      { type: "thought" },
+      { type: "model_output", content: [{ type: "text", text: "The real answer." }] },
+      { type: "model_output", content: [{ type: "text", text: "\n" }] },
+      { type: "model_output", content: [{ type: "text", text: "Invented goodbye, bye everyone!" }] },
+    ];
+    expect(readFirstOutputText({ status: "completed", output_text: "Invented goodbye, bye everyone!", steps })).toBe("The real answer.");
+  });
+  it("falls back to output_text and still rejects an unfinished interaction", () => {
+    expect(readFirstOutputText({ status: "completed", output_text: "plain" })).toBe("plain");
+    expect(() => readFirstOutputText({ status: "incomplete", output_text: "x" })).toThrow(/incomplete/);
   });
 });

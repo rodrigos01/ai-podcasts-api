@@ -181,6 +181,27 @@ function readOutputText(interaction: { status?: string; output_text?: string }):
   return interaction.output_text;
 }
 
+/**
+ * The text of the first model output of a finished interaction. `output_text` is the LAST output, which for a
+ * reply that kept going after its answer (seen live: a speaker answering and then writing the other side's
+ * lines, its own next turns and a goodbye, 9-13 outputs in one call) is the end of that invention, not the answer.
+ */
+export function readFirstOutputText(interaction: {
+  status?: string;
+  output_text?: string;
+  steps?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>;
+}): string {
+  if (interaction.status !== "completed") {
+    throw new Error(`Gemini interaction ended with status "${interaction.status}" instead of "completed"`);
+  }
+  for (const step of interaction.steps ?? []) {
+    if (step.type !== "model_output") continue;
+    const text = (step.content ?? []).map((part) => (part.type === "text" ? (part.text ?? "") : "")).join("");
+    if (text.trim()) return text;
+  }
+  return readOutputText(interaction);
+}
+
 export async function generateText<T>(options: GenerateTextOptions<T>): Promise<T> {
   return (await generateTextWithId(options)).result;
 }
@@ -221,6 +242,13 @@ interface GeneratePlainTextOptions extends InteractionChainOptions {
   prompt: string;
   /** Omitted = the model's default thinking level. */
   thinkingLevel?: "minimal" | "low" | "medium" | "high";
+  /** The output stops at the first of these (and does not include it). */
+  stopSequences?: string[];
+  /**
+   * Read the first output of the reply, not `output_text` (which is the LAST one). A reply can carry
+   * several outputs when the model carries on writing after its answer (see the multi-agent speakers).
+   */
+  firstOutputOnly?: boolean;
 }
 
 /**
@@ -252,11 +280,21 @@ export async function generatePlainTextWithId(
       input: options.prompt,
       system_instruction: options.systemInstruction,
       ...chainParams(options),
-      ...(options.thinkingLevel ? { generation_config: { thinking_level: options.thinkingLevel } } : {}),
+      ...(options.thinkingLevel || options.stopSequences
+        ? {
+            generation_config: {
+              ...(options.thinkingLevel ? { thinking_level: options.thinkingLevel } : {}),
+              ...(options.stopSequences ? { stop_sequences: options.stopSequences } : {}),
+            },
+          }
+        : {}),
     }),
   ).catch((err) => {
     throw asChainError(err, options);
   });
 
-  return { text: readOutputText(interaction), interactionId: interaction.id };
+  return {
+    text: options.firstOutputOnly ? readFirstOutputText(interaction) : readOutputText(interaction),
+    interactionId: interaction.id,
+  };
 }

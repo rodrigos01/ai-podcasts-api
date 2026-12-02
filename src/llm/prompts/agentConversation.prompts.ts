@@ -31,8 +31,8 @@ call for it, and don't reuse an earlier episode's structure, beats, jokes or phr
 export const BACKCHANNEL_SECTION = `- Backchanneling: to react over the other speaker while they are talking, instead of waiting for your turn, you \
 can slip a very short reaction into their previous turn, written between pipes inside it. To do it, start your reply with \
 the other speaker's label and a colon, then their previous turn word for word, exactly as you received it, with your \
-reaction or reactions injected between pipes in the middle of it, then a blank line, then your own label and a colon and \
-your own turn as usual. Everything in their turn that is not between your pipes must stay exactly as it was: don't \
+reaction or reactions injected between pipes in the middle of it, then, on the very next line with no blank line in \
+between, your own label and a colon and your own turn as usual. Everything in their turn that is not between your pipes must stay exactly as it was: don't \
 change, shorten or add words of theirs. The pipes carry what you say, overlapping with them, so keep each one to a few \
 words, and never put one at the very start or the very end of their turn. Use it only where a real person would cut in, \
 most turns have no backchannel, and when you don't use it you write only your own turn, with no label at all.`;
@@ -205,12 +205,11 @@ Never mention this note.]`;
  */
 export function buildProgressNote(isHost: boolean, percent: number): string {
   return isHost
-    ? `[Producer: the episode is about ${percent}% of the way through its length. Keep the show going: don't close it, \
-give a final verdict or sign off yet. Keep escalating and move on to new situations the structure allows. Never \
-mention this note.]`
-    : `[Producer: the episode is about ${percent}% of the way through its length, nowhere near the end. Don't say \
-goodbye, thank anyone for having you or sign off: keep playing, and the host closes the show when it is time. Never \
-mention this note.]`;
+    ? `[Producer: the episode is about ${percent}% of the way through its length, so the show has a long way to go. Keep \
+it going: escalate and move on to new situations the structure allows, and keep the closing for later. Never mention \
+this note.]`
+    : `[Producer: the episode is about ${percent}% of the way through its length, so the scene is only getting started. \
+Keep playing it as yourself: the host decides when the show ends. Never mention this note.]`;
 }
 
 /** Sent with a retry, so the speaker learns why the last reply was rejected. */
