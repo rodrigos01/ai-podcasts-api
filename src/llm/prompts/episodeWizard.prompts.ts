@@ -1,5 +1,7 @@
 import type { PriorEpisode } from "../../utils/episodeHistory";
 import { usesInteractionContext } from "../../utils/interactionContext";
+import { isMultiAgent } from "../../utils/multiAgent";
+import { GUEST_SPEAKER } from "../../utils/agentBriefs";
 import type { Podcast } from "../../schemas/podcast.schema";
 import type { Source } from "../../schemas/source.schema";
 import { LENGTH_RANGES, type EpisodeLength } from "../../constants/lengthRanges";
@@ -69,6 +71,32 @@ this episode otherwise.
 When revising, keep the notes unless the changed topics or guest make other earlier material relevant or \
 irrelevant.`;
 
+/**
+ * Only for a multi-agent podcast, whose speakers are independent agents that
+ * each know only what the draft hands them. The "Who knows what" production-notes
+ * section is added by the server from these briefs, so the draft doesn't write it.
+ */
+export function agentBriefsSection(podcast: Podcast): string {
+  const hosts = podcast.hosts.map((h) => `${h.name} (id: ${h.id})`).join(", ");
+  return `
+
+This show is recorded with independent speakers: each cast member is played by a separate writer who knows only \
+what you give them and what is said out loud in the conversation. For every draft, return "agentBriefs": one entry \
+for each fixed host (${hosts}) and one for the guest, if the draft has one (use "${GUEST_SPEAKER}" as the speaker of \
+the guest's entry and the host's id as the speaker of a host's). Each entry has:
+- "sourceIds": the ids of the sources that speaker has read, from the list of sources you are given.
+- "briefing" (optional): a short, private note on what this speaker knows, thinks or wants to bring up in this \
+episode beyond their sources and persona, such as a personal experience, a stance, or something they are curious about.
+Divide the knowledge the way these people would really have it: a guest usually holds the sources that fit their \
+expertise or experience, a host usually holds the rest or only an overview, and a source can be shared when both \
+would plausibly know it. Every source must go to at least one speaker. The split should make the conversation one of \
+discovery, where each speaker has something the other doesn't, so don't leave a speaker with nothing to contribute, \
+and don't turn one into a mere reader of the other's material. Respect the show's structure: if it needs a host to \
+have a source (for example, the host reads it aloud), that host holds it. Keep briefings about this episode, short and \
+concrete, and never script what anyone says. When the guest or the topics change, update the briefs to match.
+Do not write who knows what in the production notes: the studio adds a "Who knows what" section there from your briefs.`;
+}
+
 export function episodeWizardSystemInstruction(
   podcast: Podcast,
   length: EpisodeLength,
@@ -87,6 +115,8 @@ when it fits, but don't reuse a past guest just because they existed).`
 
   // Only a podcast that opted out of interaction context gets notes written by its drafts.
   const notesSection = previousEpisodes.length > 0 && !usesInteractionContext(podcast) ? CONTINUITY_NOTES_SECTION : "";
+
+  const agentsSection = isMultiAgent(podcast) ? agentBriefsSection(podcast) : "";
 
   return `You are the producer for the podcast "${podcast.title}".
 
@@ -152,7 +182,7 @@ Whenever any suggestion contains a 2-episode split: give each part its own title
 titles) that could each individually fit the ${length} target; keep the same guest across both parts \
 unless the material genuinely calls for a different one; and give each part production notes making it aware it's \
 one half of a two-part episode (e.g. what the other part covers) so the eventual recording reads as a \
-coherent pair, not two unrelated episodes.${notesSection}`;
+coherent pair, not two unrelated episodes.${agentsSection}${notesSection}`;
 }
 
 export function sourceBlock(sources: Source[]): string {
@@ -160,9 +190,15 @@ export function sourceBlock(sources: Source[]): string {
   return sources.map((s) => `### ${s.title}\n${s.contents}`).join("\n\n");
 }
 
-export function buildEpisodeDraftPrompt(sources: Source[], prompt?: string): string {
+/** The sources with their ids, for a draft that assigns them to speakers. */
+export function sourceBlockWithIds(sources: Source[]): string {
+  if (sources.length === 0) return "(no source material provided)";
+  return sources.map((s) => `### ${s.title} (source id: ${s.id})\n${s.contents}`).join("\n\n");
+}
+
+export function buildEpisodeDraftPrompt(sources: Source[], prompt?: string, withIds = false): string {
   const promptBlock = prompt ? `\n\nUser's prompt for this episode: "${prompt}"` : "";
-  return `Pre-production source material for this episode:\n\n${sourceBlock(sources)}${promptBlock}
+  return `Pre-production source material for this episode:\n\n${withIds ? sourceBlockWithIds(sources) : sourceBlock(sources)}${promptBlock}
 
 Draft your suggestion(s) for this episode request — see the rules above for when a suggestion should be a \
 single episode vs. a split, and when a second alternative suggestion is worth including. For every draft, \
@@ -175,6 +211,8 @@ export function buildEpisodeRevisePrompt(
   targetSuggestionIndex: number,
   targetEpisodeIndex: number | undefined,
   instruction: string,
+  // For a multi-agent podcast: the sources the briefs may refer to (ids and titles; their text isn't needed to reassign them).
+  sources?: Source[],
 ): string {
   const scopeLine =
     targetEpisodeIndex === undefined
@@ -182,7 +220,12 @@ export function buildEpisodeRevisePrompt(
       : `only episode index ${targetEpisodeIndex} within suggestion index ${targetSuggestionIndex} \
 (leave the other episode in that suggestion, if any, unchanged)`;
 
-  return `Here are the current suggestions:\n${JSON.stringify(suggestions)}
+  const sourceList =
+    sources && sources.length > 0
+      ? `\n\nThe sources the episode(s) are drafted from, which "agentBriefs" refer to by id:\n${sources.map((s) => `- ${s.title} (source id: ${s.id})`).join("\n")}`
+      : "";
+
+  return `Here are the current suggestions:\n${JSON.stringify(suggestions)}${sourceList}
 
 The user's revision instruction: "${instruction}"
 

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { clearableText, episodeLengthSchema, optionalText } from "./common.schema";
+import { agentBriefSchema, agentRunSchema } from "./agent.schema";
 import { personSaveSchema, personSchema } from "./person.schema";
 
 // Per specs.md: an episode has exactly 2 active voices — 2 hosts, or 1 host
@@ -29,6 +30,9 @@ export const episodeCreateSchema = z
     productionNotes: optionalText,
     // Written by the episode wizard's draft call.
     continuityNotes: optionalText,
+    // Who gets which sources and private briefing, for a podcast that writes
+    // its episodes with one agent per speaker (ignored otherwise).
+    agentBriefs: z.array(agentBriefSchema).max(4).optional(),
   })
   .check(twoVoiceCast);
 
@@ -91,6 +95,13 @@ export const episodeSchema = z.object({
   // interaction context: the next episode's script call and drafts continue from it
   // (continuity.ts). Null/absent: not generated yet, or the podcast opted out.
   interactionId: z.string().min(1).nullable().optional(),
+  // Multi-agent podcasts (Podcast.multiAgent): who knew what in this episode...
+  agentBriefs: z.array(agentBriefSchema).optional(),
+  // ...and each cast member's stored interaction at the end of it, by person id. A host's
+  // id is where that host's next episode continues from; a guest's is only for this episode.
+  agentInteractionIds: z.record(z.string(), z.string()).nullable().optional(),
+  // The conversation being written (see agent.schema.ts); only present while generating.
+  agentRun: agentRunSchema.nullable().optional(),
   // "streamable" is no longer set by generation itself (the script is written,
   // chunked, and marked "ready" in one step now that there's no condensation
   // pass after it) but stays in the enum: clients treat both "streamable" and

@@ -18,6 +18,12 @@ export const podcastCreateSchema = z.object({
   // Interactions API interaction (the default). Only `false` opts out, onto
   // continuity notes (utils/interactionContext.ts).
   useInteractionContext: z.boolean().optional(),
+  // Write each episode with one independent agent per speaker instead of a
+  // single script call: each host keeps their own interaction across episodes,
+  // a guest has one for the episode, and the episode's draft decides which
+  // sources and private briefing each one gets. Off unless `true`
+  // (utils/multiAgent.ts).
+  multiAgent: z.boolean().optional(),
 });
 
 // POST /podcasts also takes the wizard's voice-design session id, which lets
@@ -43,6 +49,7 @@ export const podcastUpdateSchema = z.object({
   extraInstructions: z.string().optional(),
   languageCode: languageCodeSchema,
   useInteractionContext: z.boolean().optional(),
+  multiAgent: z.boolean().optional(),
 });
 
 export const podcastSchema = podcastCreateSchema.extend({

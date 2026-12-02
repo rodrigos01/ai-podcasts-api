@@ -20,14 +20,20 @@ import type { Person } from "../../schemas/person.schema";
 import type { Podcast } from "../../schemas/podcast.schema";
 import type { Source } from "../../schemas/source.schema";
 import { dependencyAction, isGenerationSuperseded, needsGenerationRestart } from "../../utils/generationLease";
-import { generateEpisodeScript } from "./scriptGeneration.service";
+import { generateEpisodeScript, type EpisodeScript } from "./scriptGeneration.service";
 import { writeContinuityNotes } from "./continuityNotes.service";
 import { usesInteractionContext, withContinuity } from "./continuity";
 import { needsContinuityNotes } from "../../utils/continuityNotes";
 import { MAX_HISTORY_EPISODES } from "../../constants/episodeHistory";
 import { selectCast } from "./speakerSelection";
+import { generateAgentEpisode } from "./agentEpisode.service";
+import { isMultiAgent } from "../../utils/multiAgent";
 import { otherSplitParts, resolveGuestVoice, resolveHostVoice } from "./voiceResolution.service";
 import { chunkTranscript } from "./chunker";
+
+type GeneratedScript = Pick<EpisodeScript, "transcript" | "wordCount" | "interactionId"> & {
+  agentInteractionIds?: Record<string, string>;
+};
 
 /**
  * Generates an episode's script, and starts the next part of its suggestion
@@ -64,42 +70,54 @@ export async function runEpisodeGeneration(podcastId: string, episodeId: string)
     const episode = await getEpisode(podcastId, episodeId);
     if (!episode) throw new Error(`Episode ${episodeId} not found`);
 
-    // Wipe any previous attempt's transcript/chunks/cached audio before
-    // doing anything else. A no-op for a brand-new episode (already in
-    // this state), but essential for /regenerate on an already-"ready"
-    // episode (episode.controller.ts's regenerate no longer blocks that),
-    // and for a run restarted after its predecessor was lost:
-    // without this, a listener hitting /stream mid-regeneration would
-    // still see the *old* transcript and could even become a chunk-
-    // generation leader against it — wasting a real synthesis call on
-    // content that's about to be discarded. Clearing `transcript` is what
-    // actually closes that race, since audio.service.ts's
-    // assertAudioAvailable only blocks on a null transcript or
-    // status==="failed" — flipping status to "generating" alone wouldn't.
-    // Clearing the cached chunk files themselves matters too: a new
-    // generation attempt's chunk boundaries/count won't line up with the
-    // old ones, so a stale chunk left behind at the same index could get
-    // served (or mistaken for "already cached") against all-new content.
-    await patch({
-      status: "generating",
-      transcript: null,
-      ttsChunks: null,
-      interactionId: null,
-      generatedAudioSeconds: 0,
-      audioComplete: false,
-      audioDurationSeconds: null,
-      progress: null,
-      error: null,
-    });
-    // The episodes after this one hold the version being thrown away in their
-    // interactions; they rebuild from the transcripts when next needed.
-    await clearInteractionIdsAfter(podcastId, { id: episodeId, createdAt: episode.createdAt });
-    await deleteEpisodeAudio(podcastId, episodeId).catch((err) => {
-      console.error(
-        `Failed to clear cached audio for episode ${podcastId}/${episodeId} before (re)generating:`,
-        err,
-      );
-    });
+    // A multi-agent run that was lost carries on from its last checkpoint
+    // (Episode.agentRun) instead of starting over: its conversation is dozens of
+    // calls long. A regenerate clears the checkpoint first (episode.controller.ts),
+    // so a run that finds one is a continuation.
+    const resume = isMultiAgent(podcast) ? (episode.agentRun ?? null) : null;
+
+    if (resume) {
+      await patch({ status: "generating", error: null });
+    } else {
+      // Wipe any previous attempt's transcript/chunks/cached audio before
+      // doing anything else. A no-op for a brand-new episode (already in
+      // this state), but essential for /regenerate on an already-"ready"
+      // episode (episode.controller.ts's regenerate no longer blocks that),
+      // and for a run restarted after its predecessor was lost:
+      // without this, a listener hitting /stream mid-regeneration would
+      // still see the *old* transcript and could even become a chunk-
+      // generation leader against it — wasting a real synthesis call on
+      // content that's about to be discarded. Clearing `transcript` is what
+      // actually closes that race, since audio.service.ts's
+      // assertAudioAvailable only blocks on a null transcript or
+      // status==="failed" — flipping status to "generating" alone wouldn't.
+      // Clearing the cached chunk files themselves matters too: a new
+      // generation attempt's chunk boundaries/count won't line up with the
+      // old ones, so a stale chunk left behind at the same index could get
+      // served (or mistaken for "already cached") against all-new content.
+      await patch({
+        status: "generating",
+        transcript: null,
+        ttsChunks: null,
+        interactionId: null,
+        agentInteractionIds: null,
+        agentRun: null,
+        generatedAudioSeconds: 0,
+        audioComplete: false,
+        audioDurationSeconds: null,
+        progress: null,
+        error: null,
+      });
+      // The episodes after this one hold the version being thrown away in their
+      // interactions; they rebuild from the transcripts when next needed.
+      await clearInteractionIdsAfter(podcastId, { id: episodeId, createdAt: episode.createdAt });
+      await deleteEpisodeAudio(podcastId, episodeId).catch((err) => {
+        console.error(
+          `Failed to clear cached audio for episode ${podcastId}/${episodeId} before (re)generating:`,
+          err,
+        );
+      });
+    }
 
     const hosts = podcast.hosts.filter((h) => episode.participantHostIds.includes(h.id));
     const guests: Person[] = episode.guests;
@@ -126,7 +144,39 @@ export async function runEpisodeGeneration(podcastId: string, episodeId: string)
     // draft call (see episodeWizard.prompts.ts), and an episode with no notes
     // (or a later part of a split, drafted before the part before it existed)
     // first gets them written by the notes-only call.
-    const scriptPromise = usesInteractionContext(podcast)
+    // A multi-agent podcast does not write one script: its speakers are independent
+    // agents that talk (agentEpisode.service.ts), each host continuing their own
+    // conversation from the episodes they were in.
+    const scriptPromise: Promise<GeneratedScript> = isMultiAgent(podcast)
+      ? (async () => {
+          await patch({ progress: { stage: "conversation", currentWordCount: 0, targetWordRange: wordTarget } });
+          const priorEpisodes = await getPriorEpisodes(
+            podcastId,
+            { id: episode.id, createdAt: episode.createdAt },
+            MAX_HISTORY_EPISODES,
+          );
+          const result = await generateAgentEpisode({
+            podcast,
+            episode,
+            cast,
+            sources,
+            wordTarget,
+            priorEpisodes,
+            resume,
+            checkpoint: (run, currentWordCount) =>
+              patch({
+                agentRun: run,
+                progress: { stage: "conversation", currentWordCount, targetWordRange: wordTarget },
+              }),
+          });
+          return {
+            transcript: result.transcript,
+            wordCount: result.wordCount,
+            interactionId: null,
+            agentInteractionIds: result.hostInteractionIds,
+          };
+        })()
+      : usesInteractionContext(podcast)
       ? (async () => {
           await patch({ progress: { stage: "conversation", currentWordCount: 0, targetWordRange: wordTarget } });
           const priorEpisodes = await getPriorEpisodes(
@@ -173,6 +223,8 @@ export async function runEpisodeGeneration(podcastId: string, episodeId: string)
       transcript: script.transcript,
       ttsChunks,
       interactionId: script.interactionId,
+      // A multi-agent episode's hosts' conversations, which their next episodes continue from.
+      ...("agentInteractionIds" in script ? { agentInteractionIds: script.agentInteractionIds, agentRun: null } : {}),
       status: "ready",
       progress: { stage: "done", currentWordCount: script.wordCount, targetWordRange: wordTarget },
       error: null,

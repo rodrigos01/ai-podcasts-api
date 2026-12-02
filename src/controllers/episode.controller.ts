@@ -6,10 +6,12 @@ import {
   getEpisode,
   getPriorEpisodes,
   listEpisodes,
+  patchEpisodeState,
   updateEpisode,
 } from "../data/episode.repository";
 import { MAX_HISTORY_EPISODES } from "../constants/episodeHistory";
 import { getSource } from "../data/source.repository";
+import { isMultiAgent } from "../utils/multiAgent";
 import { requireUserId } from "../middleware/requireAuth";
 import { type Episode, episodeCreateRequestSchema, episodeUpdateSchema } from "../schemas/episode.schema";
 import {
@@ -27,6 +29,8 @@ import { requireParam } from "../utils/params";
 import { presentEpisode, publicOrigin } from "../utils/voicePreview";
 import { decideVoice } from "../utils/voiceDecision";
 import { createVoicePicker, deletePeopleVoices } from "../services/voiceSelection.service";
+import { prepareAgentEpisode, presentAgentDrafts } from "../services/agentDrafts.service";
+import { splitKnowledgeNotes, withKnowledgeNotes } from "../utils/agentBriefs";
 
 // The wizard's own output has no voicePrompt (the model never writes it); the
 // server adds it so the client can hand it to POST /voices/design.
@@ -65,7 +69,7 @@ export async function wizardOptions(req: Request, res: Response) {
   res.json({
     sessionId: randomUUID(),
     ...(podcast.languageCode ? { languageCode: podcast.languageCode } : {}),
-    ...withGuestVoicePrompts(result),
+    ...withGuestVoicePrompts(await presentAgentDrafts(podcastId, podcast, result, input.sourceIds)),
   });
 }
 
@@ -73,6 +77,12 @@ export async function wizardRevise(req: Request, res: Response) {
   const podcastId = requireParam(req.params, "podcastId");
   const podcast = await requireOwnedPodcast(podcastId, requireUserId(req));
   const input = episodeWizardReviseRequestSchema.parse(req.body);
+  // The sources the briefs of a multi-agent podcast refer to (ids and titles are what the revision needs).
+  const sources = isMultiAgent(podcast)
+    ? (await Promise.all((input.sourceIds ?? []).map((sourceId) => getSource(podcastId, sourceId)))).filter(
+        (s): s is NonNullable<typeof s> => s !== null,
+      )
+    : [];
   const priorEpisodes = await getPriorEpisodes(podcastId, undefined, MAX_HISTORY_EPISODES);
   const result = await withContinuity(podcast, priorEpisodes, ({ previousEpisodes, previousInteractionId }) =>
     episodeWizardService.reviseSuggestions(
@@ -84,19 +94,20 @@ export async function wizardRevise(req: Request, res: Response) {
       input.targetEpisodeIndex,
       input.instruction,
       previousInteractionId,
+      sources,
     ),
   );
   res.json({
     sessionId: input.sessionId ?? randomUUID(),
     ...(podcast.languageCode ? { languageCode: podcast.languageCode } : {}),
-    ...withGuestVoicePrompts(result),
+    ...withGuestVoicePrompts(await presentAgentDrafts(podcastId, podcast, result, input.sourceIds)),
   });
 }
 
 export async function create(req: Request, res: Response) {
   const podcastId = requireParam(req.params, "podcastId");
   const ownerId = requireUserId(req);
-  await requireOwnedPodcast(podcastId, ownerId);
+  const podcast = await requireOwnedPodcast(podcastId, ownerId);
   const input = episodeCreateRequestSchema.parse(req.body);
   const picker = await createVoicePicker(ownerId, input.sessionId);
 
@@ -115,7 +126,7 @@ export async function create(req: Request, res: Response) {
     episodes.push(
       await createEpisode(
         podcastId,
-        { ...episodeInput, guests },
+        { ...episodeInput, guests, ...(await prepareAgentEpisode(podcastId, podcast, episodeInput)) },
         guestDecisions.map((d) => d.fields),
         // Each later part starts after the one before it — see below.
         episodes.at(-1)?.id,
@@ -179,6 +190,16 @@ export async function update(req: Request, res: Response) {
   await requireOwnedPodcast(podcastId, ownerId);
   const input = episodeUpdateSchema.parse(req.body);
 
+  // A multi-agent episode's production notes end with the "Who knows what" section written
+  // from its briefs: editing the notes keeps it (the client edits what everyone is told).
+  if (input.productionNotes !== undefined) {
+    const current = await getEpisode(podcastId, episodeId);
+    if (current?.agentBriefs?.length) {
+      const { knowledge } = splitKnowledgeNotes(current.productionNotes);
+      input.productionNotes = withKnowledgeNotes(input.productionNotes ?? undefined, knowledge) ?? null;
+    }
+  }
+
   if (!input.guests) {
     const episode = await updateEpisode(podcastId, episodeId, input);
     if (!episode) throw HttpError.notFound("Episode not found");
@@ -236,6 +257,9 @@ export async function regenerate(req: Request, res: Response) {
   // runEpisodeGeneration resets the episode's transcript/chunks/cached
   // audio back to a clean slate as its first step, so this is safe to
   // fire regardless of the episode's current status.
+  // A multi-agent run that finds its checkpoint continues from it (it assumes it
+  // replaces a lost run), so a regenerate has to clear it to start from scratch.
+  if (episode.agentRun) await patchEpisodeState(podcastId, episodeId, { agentRun: null });
   void runEpisodeGeneration(podcastId, episodeId).catch((err: unknown) => {
     console.error(`Episode regeneration failed for ${podcastId}/${episodeId}:`, err);
   });

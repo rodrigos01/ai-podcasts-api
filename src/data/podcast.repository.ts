@@ -27,6 +27,7 @@ export async function createPodcast(
     ...(input.extraInstructions?.trim() ? { extraInstructions: input.extraInstructions.trim() } : {}),
     ...(input.languageCode ? { languageCode: input.languageCode } : {}),
     ...(input.useInteractionContext !== undefined ? { useInteractionContext: input.useInteractionContext } : {}),
+    ...(input.multiAgent !== undefined ? { multiAgent: input.multiAgent } : {}),
     hosts: input.hosts.map((host, index) => {
       const { resolvedVoiceId: _clientValue, ...person } = host;
       return { ...person, id: randomUUID(), ...(hostVoices[index] ?? NO_VOICE) };

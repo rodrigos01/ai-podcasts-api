@@ -1,0 +1,333 @@
+import { generatePlainTextWithId, PreviousInteractionNotFoundError } from "../../llm/geminiClient";
+import {
+  buildAgentBriefMessage,
+  buildEpisodeOverMessage,
+  buildTurnMessage,
+  END_MARKER,
+  FINAL_NOTE,
+  KEEP_GOING_NOTE,
+  WRAP_UP_NOTE,
+} from "../../llm/prompts/agentConversation.prompts";
+import type { WordTarget } from "../../llm/prompts/scriptGeneration.prompts";
+import type { AgentRun } from "../../schemas/agent.schema";
+import type { Episode } from "../../schemas/episode.schema";
+import type { Person } from "../../schemas/person.schema";
+import type { Podcast } from "../../schemas/podcast.schema";
+import type { Source } from "../../schemas/source.schema";
+import type { PriorEpisode } from "../../utils/episodeHistory";
+import { matchLabelPrefix, parseScriptTurns, type ScriptTurn } from "../../utils/scriptText";
+import { countWords } from "../../utils/wordCount";
+import { cleanScriptTurns, validateTurnTags } from "./scriptGeneration.service";
+import { buildTranscript } from "./transcriptBuilder";
+
+/** How many times one turn is asked for before the episode fails. */
+export const MAX_TURN_ATTEMPTS = 3;
+/** A safety net against a conversation that never ends. */
+export const MAX_TURNS = 900;
+/** The conversation is checkpointed (and its progress reported) every this many turns. */
+export const CHECKPOINT_EVERY_TURNS = 6;
+/** A speaker ending the episode below this share of the minimum length is told to keep going. */
+export const EARLY_END_RATIO = 0.6;
+/** The conversation is cut off at this multiple of the maximum if nobody closed it. */
+export const HARD_STOP_RATIO = 1.1;
+/**
+ * Each turn is a short, line-by-line call, not a whole script: a lower thinking level than
+ * the single script call keeps a conversation of a couple hundred calls tolerable. Untested
+ * against "high" on this path.
+ */
+export const TURN_THINKING_LEVEL = "low";
+
+export type Pacing = "continue" | "wrap" | "final" | "stop";
+
+/** Where the conversation stands against the episode's word range. */
+export function pacing(words: number, target: WordTarget): Pacing {
+  if (words >= target.max * HARD_STOP_RATIO) return "stop";
+  if (words >= target.max) return "final";
+  if (words >= target.min) return "wrap";
+  return "continue";
+}
+
+/** Removes the end marker from a speaker's reply and says whether it was there. */
+export function extractEnd(raw: string): { text: string; ended: boolean } {
+  const ended = raw.includes(END_MARKER);
+  return { text: raw.split(END_MARKER).join("").trim(), ended };
+}
+
+/**
+ * Reads a speaker's reply as their one turn. The label is added here (the speaker
+ * is told to write none, and one they did write is dropped), so a reply that
+ * contains another speaker's label, i.e. lines written for the other side, is
+ * rejected instead of guessed at; the caller asks again.
+ */
+export function parseAgentTurn(raw: string, label: string): { turn: ScriptTurn; ended: boolean } {
+  const { text, ended } = extractEnd(raw);
+  const ownPrefix = `${label}:`;
+  const body = text.startsWith(ownPrefix) ? text.slice(ownPrefix.length).trim() : text;
+  if (!body) throw new Error(`${label} replied with nothing`);
+  const otherLabel = matchLabelPrefix(body);
+  if (otherLabel) throw new Error(`${label}'s reply starts with another speaker's label "${otherLabel.trim()}"`);
+
+  const turns = cleanScriptTurns(parseScriptTurns(`${label}: ${body}`));
+  const wrong = turns.find((turn) => turn.speaker !== label);
+  if (wrong) throw new Error(`${label}'s reply contains lines for "${wrong.speaker}"`);
+  if (turns.length !== 1) throw new Error(`${label}'s reply is not exactly one turn (${turns.length})`);
+  validateTurnTags(turns);
+  return { turn: turns[0]!, ended };
+}
+
+/** One cast member of the conversation, with everything that is theirs alone. */
+export interface AgentSeat {
+  person: Person;
+  isHost: boolean;
+  label: string;
+  systemInstruction: string;
+  /** Only the sources this speaker may read. */
+  sources: Source[];
+  briefing?: string;
+  /** Where the speaker's conversation continues from; changes with every turn they take. */
+  interactionId?: string;
+  /** Whether they already got the episode's brief. */
+  briefed: boolean;
+  /** The earlier episodes are already in `interactionId`'s conversation. */
+  remembersSeries: boolean;
+  /** The speaker's earlier episodes, sent in their brief when there is no conversation to continue. */
+  history?: PriorEpisode[];
+}
+
+export interface SpeakRequest {
+  systemInstruction: string;
+  prompt: string;
+  previousInteractionId?: string;
+}
+
+/** The one model call of a turn; replaceable so the loop can be tested without the API. */
+export type Speak = (request: SpeakRequest) => Promise<{ text: string; interactionId: string }>;
+
+export const speakWithGemini: Speak = ({ systemInstruction, prompt, previousInteractionId }) =>
+  generatePlainTextWithId({
+    systemInstruction,
+    prompt,
+    thinkingLevel: TURN_THINKING_LEVEL,
+    // Kept server-side so the speaker's next call (and, for a host, their next episode) can continue from it.
+    store: true,
+    ...(previousInteractionId ? { previousInteractionId } : {}),
+  });
+
+export interface ConversationInput {
+  podcast: Podcast;
+  episode: Episode;
+  wordTarget: WordTarget;
+  /** The two speakers, the one that opens first. */
+  seats: [AgentSeat, AgentSeat];
+  /** The checkpoint to continue from, when this run replaces one that was lost. */
+  resume?: AgentRun | null;
+  /** Called every `CHECKPOINT_EVERY_TURNS` turns, and once before the first. */
+  onCheckpoint?: (run: AgentRun, wordCount: number) => Promise<void>;
+  speak?: Speak;
+}
+
+export interface ConversationResult {
+  transcript: string;
+  wordCount: number;
+  turnCount: number;
+  /** Each speaker's last interaction, by person id. */
+  interactionIds: Record<string, string>;
+}
+
+interface Turn {
+  speaker: string;
+  text: string;
+  style?: string;
+}
+
+/**
+ * Writes an episode by letting its two speakers talk: one independent
+ * conversation per speaker, each only ever told what the other said aloud, and
+ * what is theirs alone (their sources and private briefing) in their own brief.
+ * They take strict turns. The loop brings back the mechanical length control the
+ * single script call can't have: producer notes tell the speakers to close once the
+ * word range is reached, and the conversation is cut off if nobody does.
+ */
+export async function runAgentConversation(input: ConversationInput): Promise<ConversationResult> {
+  const speak = input.speak ?? speakWithGemini;
+  const seats = input.seats;
+  const byLabel = new Map(seats.map((seat) => [seat.label, seat]));
+  const turns: Turn[] = [];
+  let words = 0;
+
+  if (input.resume) {
+    for (const turn of input.resume.turns) {
+      turns.push(turn);
+      words += countWords(turn.text);
+    }
+    for (const seat of seats) {
+      const id = input.resume.interactionIds[seat.person.id];
+      if (id) {
+        seat.interactionId = id;
+        seat.remembersSeries = seat.isHost;
+      }
+      seat.briefed = input.resume.briefed.includes(seat.person.id);
+    }
+  }
+
+  const checkpoint = () =>
+    input.onCheckpoint?.(
+      {
+        turns,
+        interactionIds: Object.fromEntries(
+          seats.filter((seat) => seat.interactionId).map((seat) => [seat.person.id, seat.interactionId!]),
+        ),
+        briefed: seats.filter((seat) => seat.briefed).map((seat) => seat.person.id),
+      },
+      words,
+    );
+  if (!input.resume) await checkpoint();
+
+  const lastTurn = () => turns[turns.length - 1];
+  let current = lastTurn() ? seatAfter(seats, byLabel.get(lastTurn()!.speaker)) : seats[0];
+  const wrapNotified = new Set<string>();
+  let keepGoing = false;
+  let ended = false;
+
+  while (turns.length < MAX_TURNS) {
+    const state = pacing(words, input.wordTarget);
+    if (state === "stop") break;
+
+    let note: string | undefined;
+    if (keepGoing) {
+      note = KEEP_GOING_NOTE;
+      keepGoing = false;
+    } else if (state === "final") {
+      note = FINAL_NOTE;
+    } else if (state === "wrap" && !wrapNotified.has(current.person.id)) {
+      note = WRAP_UP_NOTE;
+      wrapNotified.add(current.person.id);
+    }
+
+    const other = seatAfter(seats, current);
+    const reply = await takeTurn(input, speak, current, other, lastTurn(), note);
+    turns.push(reply.turn);
+    words += countWords(reply.turn.text);
+
+    if (reply.ended) {
+      if (words >= input.wordTarget.min * EARLY_END_RATIO) {
+        ended = true;
+        break;
+      }
+      keepGoing = true; // too early: the marker is dropped and the other speaker is told to go on
+    }
+
+    current = other;
+    if (turns.length % CHECKPOINT_EVERY_TURNS === 0) await checkpoint();
+  }
+
+  // The speaker who did not get the last word is told it was the end, so their own
+  // conversation (which for a host is their next episode's starting point) holds the whole episode.
+  const closing = lastTurn();
+  if (closing) {
+    const listener = seatAfter(seats, byLabel.get(closing.speaker));
+    if (listener.briefed && listener.interactionId) {
+      await speak({
+        systemInstruction: listener.systemInstruction,
+        prompt: buildEpisodeOverMessage(closing.speaker, closing.text),
+        previousInteractionId: listener.interactionId,
+      })
+        .then((result) => {
+          listener.interactionId = result.interactionId;
+        })
+        .catch((err) => console.warn(`Could not tell ${listener.label} the episode was over:`, err));
+    }
+  }
+  if (!ended) {
+    console.warn(
+      `Conversation for "${input.episode.title}" was cut off after ${turns.length} turns and ${words} words (nobody closed it).`,
+    );
+  }
+
+  const transcript = buildTranscript(
+    turns.map((turn) => ({ speakerName: turn.speaker, text: turn.text, style: turn.style })),
+  );
+  return {
+    transcript,
+    wordCount: countWords(transcript),
+    turnCount: turns.length,
+    interactionIds: Object.fromEntries(
+      seats.filter((seat) => seat.interactionId).map((seat) => [seat.person.id, seat.interactionId!]),
+    ),
+  };
+}
+
+function seatAfter(seats: [AgentSeat, AgentSeat], seat: AgentSeat | undefined): AgentSeat {
+  return seat === seats[0] ? seats[1] : seats[0];
+}
+
+/** One speaker's turn: builds what they are told, asks, and re-asks when the reply isn't a clean turn. */
+async function takeTurn(
+  input: ConversationInput,
+  speak: Speak,
+  seat: AgentSeat,
+  other: AgentSeat,
+  previous: Turn | undefined,
+  note: string | undefined,
+): Promise<{ turn: Turn; ended: boolean }> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= MAX_TURN_ATTEMPTS; attempt++) {
+    const message = buildMessage(input, seat, other, previous, note);
+    try {
+      // A retry continues from the same point: the failed reply was never chained on.
+      const result = await speak({
+        systemInstruction: seat.systemInstruction,
+        prompt: message,
+        ...(seat.interactionId ? { previousInteractionId: seat.interactionId } : {}),
+      });
+      const parsed = parseAgentTurn(result.text, seat.label);
+      seat.interactionId = result.interactionId;
+      seat.briefed = true;
+      return { turn: parsed.turn, ended: parsed.ended };
+    } catch (err) {
+      if (err instanceof PreviousInteractionNotFoundError && !seat.briefed && seat.interactionId) {
+        // The host's stored conversation is gone (past its retention): start theirs over with
+        // their earlier episodes in the brief, if they have a way to get them.
+        console.warn(`${err.message}; ${seat.label} starts over with their earlier episodes in the brief.`);
+        delete seat.interactionId;
+        seat.remembersSeries = false;
+        continue;
+      }
+      lastError = err;
+      console.warn(
+        `Turn attempt ${attempt}/${MAX_TURN_ATTEMPTS} of ${seat.label} in "${input.episode.title}" failed: ${err instanceof Error ? err.message : err}`,
+      );
+    }
+  }
+  throw lastError;
+}
+
+function buildMessage(
+  input: ConversationInput,
+  seat: AgentSeat,
+  other: AgentSeat,
+  previous: Turn | undefined,
+  note: string | undefined,
+): string {
+  if (seat.briefed) {
+    // A briefed speaker always has something the other one just said to answer.
+    return buildTurnMessage(other.label, previous!.text, note);
+  }
+  const brief = buildAgentBriefMessage({
+    podcast: input.podcast,
+    episode: input.episode,
+    wordTarget: input.wordTarget,
+    you: seat.person,
+    youLabel: seat.label,
+    youAreHost: seat.isHost,
+    other: other.person,
+    otherLabel: other.label,
+    otherIsHost: other.isHost,
+    sources: seat.sources,
+    ...(seat.briefing ? { briefing: seat.briefing } : {}),
+    ...(seat.history ? { history: seat.history } : {}),
+    remembersSeries: seat.remembersSeries,
+    opening: previous ? { you: false, line: previous.text } : { you: true },
+  });
+  return note ? `${brief}\n\n${note}` : brief;
+}

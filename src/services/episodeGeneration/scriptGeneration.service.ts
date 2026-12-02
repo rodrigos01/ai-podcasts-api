@@ -120,6 +120,17 @@ export function reattachOrphanedStyle(turns: ScriptTurn[]): ScriptTurn[] {
 }
 
 /**
+ * The clean-up every parsed script (or single turn) goes through before
+ * validation: stray style lines reattached, empty turns resolved, and turns
+ * with no spoken text dropped.
+ */
+export function cleanScriptTurns(turns: ScriptTurn[]): ScriptTurn[] {
+  return reattachOrphanedStyle(attachTrailingStyle(turns))
+    .map(resolveEmptyTurnText)
+    .filter((turn) => turn.text.length > 0);
+}
+
+/**
  * Validates that every parsed turn uses one of the two labels we told the
  * model to use (see scriptGeneration.prompts.ts — first name only, unless
  * the cast shares a first name) and that both actually appear at least
@@ -193,9 +204,7 @@ async function generateOnce(
     throw new Error("Gemini returned a script with no recognizable turns");
   }
 
-  const sanitizedTurns = reattachOrphanedStyle(attachTrailingStyle(turns))
-    .map(resolveEmptyTurnText)
-    .filter((turn) => turn.text.length > 0);
+  const sanitizedTurns = cleanScriptTurns(turns);
   if (sanitizedTurns.length === 0) {
     throw new Error("Gemini returned a script with no turns containing spoken text");
   }

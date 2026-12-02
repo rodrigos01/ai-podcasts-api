@@ -47,7 +47,7 @@ reused as they were.`;
  * Mandatory spoken-register rules. Fillers are plain spoken words, not
  * angle-bracket tags, so the TTS says them.
  */
-const NATURAL_SPEECH_SECTION = `
+export const NATURAL_SPEECH_SECTION = `
 Natural speech (mandatory): this is a script for two people talking, not for someone reading a text aloud. \
 Every line must sound like it was said spontaneously, in each speaker's own voice, as their persona would really \
 talk. This is required in every turn, not an occasional flourish:
@@ -72,6 +72,35 @@ jump in, answer sideways, or answer a different part of the question.
 a thesis and a conclusion, no summarizing sentence closing each turn.
 - Keep filler believable and readable: never so dense that the content is lost, and never inside the angle-bracket \
 tags, which stay limited to the mouth sounds listed below.
+`;
+
+/**
+ * The tags, Style lines and backchanneling a TTS script can use. Shared with the
+ * multi-agent speakers (agentConversation.prompts.ts), who write the same lines.
+ */
+export const TAGS_SECTION = `You can use the following tags to make the conversation more realistic:
+
+- Non vocal bursts: angle brackets are only for simple non verbal sounds a speaker can make with their mouth, \
+written as one or two words, such as <laughs>, <gasps> or <sighs>. The only other tag that works is <claps>. \
+Anything else is not valid: no stage directions, actions, gestures or descriptions of how something is said, and \
+never spoken words inside the brackets. How a whole turn should sound goes in its Style line.
+- Style lines: optional, and most turns have none. Add one only when that turn has to be delivered differently \
+from the way the speaker normally talks, such as a clear shift in tone, emotion, pace, volume, energy or accent. \
+A turn spoken in the speaker's regular voice gets no Style line, and a Style line should never restate the \
+speaker's persona or describe their usual manner. A Style line is strictly limited to how the voice sounds. \
+A Style line and an angle-bracket tag may only describe something that can be reproduced with audio alone. \
+Never put physical actions, gestures, facial expressions, body language, or anything that is only seen (nodding, \
+smiling, shrugging, pointing, looking away) in either one, because the TTS engine would voice it or it would be \
+meaningless to a listener. If something can't be heard, leave it out or say it in words.
+- Backchanneling: if you want the *other* speaker to say a quick reaction or interject to what's been spoken, \
+overlapping with the active speaker, you can inject those using pipes like |hm| or |yes| in the active speaker's \
+turn. There's no limit to what can be injected, but it overlaps with the active speaker so keep it brief for \
+intelligibility.
+For Example, this single turn:
+  I think the most important part of the story is what they didn't say. |How so?| Because it's not just what's seen. It's what's felt.
+Will be rendered by the TTS engine as the active speaker saying "I think the most important part of the story is \
+what they didn't say.", then the other speaker overlapping with "How so?", then the active speaker finishing with \
+"Because it's not just what's seen. It's what's felt."
 `;
 
 /**
@@ -138,30 +167,7 @@ running joke, or a follow-up on something left open, and the speakers, tone and 
 established. A callback is a deliberate reference, not a reuse of an earlier episode's structure or phrasing \
 (see the rules below). Write the new episode from its own sources: only the new material needs fresh reading.
 
-You can use the following tags to make the conversation more realistic:
-
-- Non vocal bursts: angle brackets are only for simple non verbal sounds a speaker can make with their mouth, \
-written as one or two words, such as <laughs>, <gasps> or <sighs>. The only other tag that works is <claps>. \
-Anything else is not valid: no stage directions, actions, gestures or descriptions of how something is said, and \
-never spoken words inside the brackets. How a whole turn should sound goes in its Style line.
-- Style lines: optional, and most turns have none. Add one only when that turn has to be delivered differently \
-from the way the speaker normally talks, such as a clear shift in tone, emotion, pace, volume, energy or accent. \
-A turn spoken in the speaker's regular voice gets no Style line, and a Style line should never restate the \
-speaker's persona or describe their usual manner. A Style line is strictly limited to how the voice sounds. \
-A Style line and an angle-bracket tag may only describe something that can be reproduced with audio alone. \
-Never put physical actions, gestures, facial expressions, body language, or anything that is only seen (nodding, \
-smiling, shrugging, pointing, looking away) in either one, because the TTS engine would voice it or it would be \
-meaningless to a listener. If something can't be heard, leave it out or say it in words.
-- Backchanneling: if you want the *other* speaker to say a quick reaction or interject to what's been spoken, \
-overlapping with the active speaker, you can inject those using pipes like |hm| or |yes| in the active speaker's \
-turn. There's no limit to what can be injected, but it overlaps with the active speaker so keep it brief for \
-intelligibility.
-For Example, this single turn:
-  I think the most important part of the story is what they didn't say. |How so?| Because it's not just what's seen. It's what's felt.
-Will be rendered by the TTS engine as the active speaker saying "I think the most important part of the story is \
-what they didn't say.", then the other speaker overlapping with "How so?", then the active speaker finishing with \
-"Because it's not just what's seen. It's what's felt."
-
+${TAGS_SECTION}
 The following rules must be followed:
 - Never invent verifiable details. Every name, date, age, number, place, title, quote and factual claim has to come \
 from the sources, the episode draft, the speakers' personas, or the earlier episodes (their transcripts or the \

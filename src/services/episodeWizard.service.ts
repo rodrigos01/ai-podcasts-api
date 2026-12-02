@@ -9,9 +9,10 @@ import type { EpisodeLength } from "../constants/lengthRanges";
 import type { Podcast } from "../schemas/podcast.schema";
 import type { Source } from "../schemas/source.schema";
 import { usesInteractionContext } from "../utils/interactionContext";
+import { isMultiAgent } from "../utils/multiAgent";
 import {
-  episodeWizardOptionsResponseSchema,
-  episodeWizardOptionsResponseWithoutNotesSchema,
+  episodeWizardResponseSchema,
+  type episodeWizardOptionsResponseSchema,
   type EpisodeSuggestion,
   type EpisodeWizardSuggestionsResponse,
 } from "../schemas/wizard.schema";
@@ -23,11 +24,13 @@ import {
 // structured-output schema already grammar-constrains directly.
 
 // A podcast on interaction context is not asked for notes, so its drafts don't
-// get the field; an opted-out podcast's drafts write them.
+// get the field; an opted-out podcast's drafts write them. A multi-agent
+// podcast's drafts also carry who gets which sources and briefing.
 function draftSchemaFor(podcast: Podcast): typeof episodeWizardOptionsResponseSchema {
-  return usesInteractionContext(podcast)
-    ? (episodeWizardOptionsResponseWithoutNotesSchema as unknown as typeof episodeWizardOptionsResponseSchema)
-    : episodeWizardOptionsResponseSchema;
+  return episodeWizardResponseSchema({
+    notes: !usesInteractionContext(podcast),
+    agents: isMultiAgent(podcast),
+  }) as unknown as typeof episodeWizardOptionsResponseSchema;
 }
 
 export async function generateSuggestions(
@@ -41,7 +44,7 @@ export async function generateSuggestions(
 ): Promise<EpisodeWizardSuggestionsResponse> {
   return generateText({
     systemInstruction: episodeWizardSystemInstruction(podcast, length, previousEpisodes, previousInteractionId !== undefined),
-    prompt: buildEpisodeDraftPrompt(sources, prompt),
+    prompt: buildEpisodeDraftPrompt(sources, prompt, isMultiAgent(podcast)),
     schema: draftSchemaFor(podcast),
     ...(previousInteractionId ? { previousInteractionId } : {}),
   });
@@ -56,10 +59,18 @@ export async function reviseSuggestions(
   targetEpisodeIndex: number | undefined,
   instruction: string,
   previousInteractionId?: string,
+  // The episode(s)' sources, which a multi-agent podcast's briefs refer to.
+  sources: Source[] = [],
 ): Promise<EpisodeWizardSuggestionsResponse> {
   return generateText({
     systemInstruction: episodeWizardSystemInstruction(podcast, length, previousEpisodes, previousInteractionId !== undefined),
-    prompt: buildEpisodeRevisePrompt(suggestions, targetSuggestionIndex, targetEpisodeIndex, instruction),
+    prompt: buildEpisodeRevisePrompt(
+      suggestions,
+      targetSuggestionIndex,
+      targetEpisodeIndex,
+      instruction,
+      isMultiAgent(podcast) ? sources : undefined,
+    ),
     schema: draftSchemaFor(podcast),
     ...(previousInteractionId ? { previousInteractionId } : {}),
   });

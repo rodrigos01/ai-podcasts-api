@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { episodeLengthSchema, languageCodeSchema, optionalText } from "./common.schema";
+import { agentBriefSchema } from "./agent.schema";
 import { personInputSchema } from "./person.schema";
 
 export const podcastOptionSchema = z.object({
@@ -52,6 +53,11 @@ export const episodeDraftSchema = z.object({
   // one, written for the script writer, who never sees the earlier episodes
   // themselves.
   continuityNotes: optionalText,
+  // Only for a multi-agent podcast (Podcast.multiAgent): which sources and
+  // private briefing each speaker gets. Optional here so requests from older
+  // clients validate; the draft call is asked for it only on such a podcast
+  // (see `episodeWizardResponseSchema`).
+  agentBriefs: z.array(agentBriefSchema).optional(),
   guests: z.array(personInputSchema).max(1),
   predictedChanges: z.array(z.string().min(1)).length(3),
 });
@@ -93,6 +99,24 @@ export const episodeWizardOptionsResponseWithoutNotesSchema = z.object({
     .max(2),
 });
 
+/**
+ * The response schema the draft call is held to, with only the fields the
+ * podcast's way of working asks for: the notes only for a podcast on
+ * continuity notes, the briefs only for a multi-agent one (and required there,
+ * one per speaker). A field the model is offered but not instructed about gets
+ * filled in anyway.
+ */
+export function episodeWizardResponseSchema(opts: { notes: boolean; agents: boolean }) {
+  let draft: z.ZodObject = episodeDraftSchema;
+  if (!opts.notes) draft = draft.omit({ continuityNotes: true });
+  draft = opts.agents
+    ? draft.extend({ agentBriefs: z.array(agentBriefSchema).min(2).max(4) })
+    : draft.omit({ agentBriefs: true });
+  return z.object({
+    suggestions: z.array(z.object({ episodes: z.array(draft).min(1).max(2) })).min(1).max(2),
+  });
+}
+
 export const episodeWizardOptionsRequestSchema = z.object({
   prompt: z.string().optional(),
   sourceIds: z.array(z.string().min(1)),
@@ -113,6 +137,9 @@ export const episodeWizardReviseRequestSchema = z.object({
   // one (e.g. only part 2 of a split).
   targetEpisodeIndex: z.number().int().min(0).max(1).optional(),
   instruction: z.string().min(1),
+  // The sources the episode(s) are drafted from. Only a multi-agent podcast
+  // uses it, to keep the sources it hands each speaker within these.
+  sourceIds: z.array(z.string().min(1)).optional(),
 });
 
 export type EpisodeDraft = z.infer<typeof episodeDraftSchema>;
