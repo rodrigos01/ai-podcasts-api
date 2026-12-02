@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   extractEnd,
+  looksLikeSignOff,
   MAX_TURN_ATTEMPTS,
   pacing,
   parseAgentTurn,
@@ -51,7 +52,7 @@ function fakeSpeak(replies: Record<string, string[]>) {
   const speak: Speak = async (request) => {
     const who = request.systemInstruction.replace("system of ", "");
     const n = (counters[who] = (counters[who] ?? 0) + 1);
-    const reply = replies[who]?.[n - 1] ?? "OK";
+    const reply = replies[who]?.[n - 1] ?? words(4);
     const returned = `${who}-${n}`;
     calls.push({ ...request, who, returned });
     if (reply === "THROW") throw new Error("api down");
@@ -188,7 +189,7 @@ describe("runAgentConversation", () => {
     const { speak, calls } = fakeSpeak({ Penny: [words(30), words(80)], Ruiz: [words(30)] });
     await runAgentConversation({ podcast, episode, wordTarget: target, seats: seats(), speak });
     expect(calls[0]!.prompt).toContain("0% of the way through");
-    expect(calls[0]!.prompt).toContain("keep the closing for later");
+    expect(calls[0]!.prompt).toContain("Keep the closing for later");
     expect(calls[1]!.who).toBe("Ruiz");
     expect(calls[1]!.prompt).toContain("30% of the way through");
     expect(calls[1]!.prompt).toContain("the scene is only getting started");
@@ -315,6 +316,44 @@ describe("agent system instruction", () => {
     expect(buildAgentSystemInstruction(pod, person("h", "Penny"), true)).toBe(
       buildAgentSystemInstruction(pod, person("h", "Penny"), true),
     );
+  });
+});
+
+describe("closing guards", () => {
+  it("recognises a show's sign-off, not a character saying bye in the scene", () => {
+    expect(looksLikeSignOff("That's our show for this week. See you next time.")).toBe(true);
+    expect(looksLikeSignOff("Thanks so much for listening, everyone!")).toBe(true);
+    expect(looksLikeSignOff("I'm Marlowe Finch, and this has been The Awkward Table.")).toBe(true);
+    expect(looksLikeSignOff("I wave at Greg and say bye, then slip out the door.")).toBe(false);
+    expect(looksLikeSignOff("Okay, bye Denise!")).toBe(false);
+  });
+
+  it("asks again when a reply signs the show off early, with the reason, but accepts it on the last attempt", async () => {
+    const spy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const signOff = "That's our show, see you next time.";
+    const { speak, calls } = fakeSpeak({ Penny: [signOff, signOff, signOff, words(150)], Ruiz: [] });
+    const result = await runAgentConversation({ podcast, episode, wordTarget: target, seats: seats(), speak });
+    expect(calls[1]!.prompt).toContain("it signs the show off");
+    expect(calls[0]!.prompt).not.toContain("signs the show off");
+    // three attempts at the same turn: the third is accepted as it is, and the conversation carries on
+    expect(calls.slice(0, 3).every((c) => c.who === "Penny")).toBe(true);
+    expect(result.transcript.startsWith(`Penny: ${signOff}`)).toBe(true);
+    spy.mockRestore();
+  });
+
+  it("tells the host how many turns the show still needs, and the guest nothing of the kind", async () => {
+    const { speak, calls } = fakeSpeak({ Penny: [words(30)], Ruiz: [words(150)] });
+    await runAgentConversation({ podcast, episode, wordTarget: target, seats: seats(), speak });
+    expect(calls[0]!.prompt).toMatch(/roughly \d+ more turns/);
+    expect(calls[0]!.prompt).toContain("start a new and different situation");
+    expect(calls[1]!.prompt).not.toMatch(/more turns/);
+  });
+
+  it("fails a conversation that stalls instead of carrying on", async () => {
+    const { speak } = fakeSpeak({ Penny: Array(40).fill("Ok."), Ruiz: Array(40).fill("Ok.") });
+    await expect(
+      runAgentConversation({ podcast, episode, wordTarget: { min: 1000, max: 2000 }, seats: seats(), speak }),
+    ).rejects.toThrow(/stalled/);
   });
 });
 

@@ -203,11 +203,14 @@ Never mention this note.]`;
  * live: sign-offs from a third of the way in, and a verdict at 60%), after which they stall until the
  * minimum length is reached.
  */
-export function buildProgressNote(isHost: boolean, percent: number): string {
+export function buildProgressNote(isHost: boolean, percent: number, remainingTurns?: number): string {
+  const remaining = remainingTurns
+    ? ` The show needs roughly ${remainingTurns} more turns from each of you before it can close, so if the current \
+scene has resolved, start a new and different situation right away instead of wrapping up.`
+    : "";
   return isHost
-    ? `[Producer: the episode is about ${percent}% of the way through its length, so the show has a long way to go. Keep \
-it going: escalate and move on to new situations the structure allows, and keep the closing for later. Never mention \
-this note.]`
+    ? `[Producer: the episode is about ${percent}% of the way through its length, so the show has a long way to go.${remaining} \
+Keep the closing for later. Never mention this note.]`
     : `[Producer: the episode is about ${percent}% of the way through its length, so the scene is only getting started. \
 Keep playing it as yourself: the host decides when the show ends. Never mention this note.]`;
 }

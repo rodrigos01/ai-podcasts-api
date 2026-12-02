@@ -28,6 +28,23 @@ export const MAX_TURN_ATTEMPTS = 3;
 /** A safety net against a conversation that never ends. */
 export const MAX_TURNS = 900;
 /**
+ * A conversation that adds fewer than `STALL_MIN_WORDS` words over `STALL_WINDOW_TURNS` turns has stalled (seen live:
+ * both speakers trading one-word goodbyes, which would have run to `MAX_TURNS`), and fails instead of carrying on.
+ */
+export const STALL_WINDOW_TURNS = 20;
+export const STALL_MIN_WORDS = 60;
+
+/**
+ * Phrases that close a show, before the show may close. A speaker who signs off at a fifth of the way through
+ * ends the episode in everything but name (the other one answers in kind and they trade goodbyes). Deliberately
+ * only the show's own sign-off: a character in the scene saying "bye" is fine. Used as a soft check: such a reply
+ * is asked again, but the last attempt is always accepted, so a false positive costs calls and never the episode.
+ */
+const SIGN_OFF = /\b(that'?s (our|the|a) (show|episode|wrap)|see you (all )?next (time|week|episode)|until next time|thanks (so much )?for (listening|tuning in|watching)|thank you (so much )?for (listening|tuning in|watching)|this has been \w+|signing off|that'?s all (for|from) (us|me|this))\b/i;
+export function looksLikeSignOff(text: string): boolean {
+  return SIGN_OFF.test(text);
+}
+/**
  * The conversation is checkpointed (and its progress and settled transcript
  * persisted for early playback, see agentEpisode.service.ts) after every turn.
  * Every turn, not every few: the persisted transcript must never be ahead of the
@@ -239,11 +256,13 @@ export async function runAgentConversation(input: ConversationInput): Promise<Co
   const byLabel = new Map(seats.map((seat) => [seat.label, seat]));
   const turns: Turn[] = [];
   let words = 0;
+  const wordsAtTurn: number[] = []; // words after each turn, for the stall guard
 
   if (input.resume) {
     for (const turn of input.resume.turns) {
       turns.push(turn);
       words += countWords(turn.text);
+      wordsAtTurn.push(words);
     }
     for (const seat of seats) {
       const id = input.resume.interactionIds[seat.person.id];
@@ -292,12 +311,18 @@ export async function runAgentConversation(input: ConversationInput): Promise<Co
     }
 
     // Before the closing stage every speaker is told how far along the episode is.
+    const avgWords = Math.max(15, words / Math.max(1, turns.length));
+    const remainingTurns = Math.max(2, Math.round((input.wordTarget.min - words) / avgWords / 2));
     const progress =
       state === "continue"
-        ? buildProgressNote(current.isHost, Math.min(99, Math.floor((words / input.wordTarget.min) * 100)))
+        ? buildProgressNote(
+            current.isHost,
+            Math.min(99, Math.floor((words / input.wordTarget.min) * 100)),
+            current.isHost ? remainingTurns : undefined,
+          )
         : undefined;
     const other = seatAfter(seats, current);
-    const reply = await takeTurn(input, speak, current, other, lastTurn(), [note, reactionNote, progress]);
+    const reply = await takeTurn(input, speak, current, other, lastTurn(), [note, reactionNote, progress], state === "continue");
     reactionNote = undefined;
     if (reply.reaction) {
       // The recording keeps the other speaker's turn with the reaction in it.
@@ -308,6 +333,10 @@ export async function runAgentConversation(input: ConversationInput): Promise<Co
     }
     turns.push(reply.turn);
     words += countWords(reply.turn.text);
+    wordsAtTurn.push(words);
+    if (turns.length > STALL_WINDOW_TURNS && words - wordsAtTurn[turns.length - 1 - STALL_WINDOW_TURNS]! < STALL_MIN_WORDS) {
+      throw new Error(`The conversation stalled: ${STALL_WINDOW_TURNS} turns added fewer than ${STALL_MIN_WORDS} words`);
+    }
 
     if (reply.ended) {
       if (words >= input.wordTarget.min * EARLY_END_RATIO) {
@@ -369,6 +398,8 @@ async function takeTurn(
   other: AgentSeat,
   previous: Turn | undefined,
   notes: (string | undefined)[],
+  /** Before the closing stage: a reply that signs the show off is asked again (except on the last attempt). */
+  guardSignOff: boolean,
 ): Promise<ParsedReply> {
   let lastError: unknown;
   let rejection: string | undefined;
@@ -389,6 +420,10 @@ async function takeTurn(
         // Tell the speaker why on the retry (an API failure, unlike this, says nothing about their reply).
         rejection = err instanceof Error ? err.message : String(err);
         throw err;
+      }
+      if (guardSignOff && attempt < MAX_TURN_ATTEMPTS && looksLikeSignOff(parsed.turn.text)) {
+        rejection = "it signs the show off, but the episode is far from over: keep playing the scene, or start a new one";
+        throw new Error(`${seat.label} signed the show off before the closing stage`);
       }
       seat.interactionId = result.interactionId;
       seat.briefed = true;
