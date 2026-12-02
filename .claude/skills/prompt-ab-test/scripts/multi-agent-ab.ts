@@ -34,6 +34,7 @@ import type { PodcastCreateInput } from "../../../../src/schemas/podcast.schema"
 import { presentAgentDrafts, prepareAgentEpisode } from "../../../../src/services/agentDrafts.service";
 import { buildAgentProgressPatch, generateAgentEpisode } from "../../../../src/services/episodeGeneration/agentEpisode.service";
 import { withContinuity } from "../../../../src/services/episodeGeneration/continuity";
+import { ensureContinuityNotes } from "../../../../src/services/episodeGeneration/orchestrator";
 import { selectCast } from "../../../../src/services/episodeGeneration/speakerSelection";
 import { generateSuggestions } from "../../../../src/services/episodeWizard.service";
 import { splitKnowledgeNotes } from "../../../../src/utils/agentBriefs";
@@ -134,10 +135,11 @@ async function generateAgent(label: string, podcastId: string, episodeId: string
     const cast = selectCast(podcast.hosts.filter((h) => episode.participantHostIds.includes(h.id)), episode.guests);
     const wordTarget = LENGTH_RANGES[episode.length];
     const t0 = Date.now();
-    const priorEpisodes = await getPriorEpisodes(podcastId, { id: episode.id, createdAt: episode.createdAt }, MAX_HISTORY_EPISODES);
-    log(label, `start (multi-agent, ${priorEpisodes.length} prior episodes)`);
+    // Continuity notes for an episode that has none yet (the draft writes them, as the orchestrator relies on).
+    const withNotes = await ensureContinuityNotes(podcastId, podcast, episode, [], wordTarget, patch);
+    log(label, `start (multi-agent, stateless; ${withNotes.continuityNotes ? `${withNotes.continuityNotes.length} chars of continuity notes` : "no continuity notes"})`);
     const result = await generateAgentEpisode({
-      podcast, episode, cast, sources: [], wordTarget, priorEpisodes,
+      podcast, episode: withNotes, cast, sources: [], wordTarget,
       // A run that was stopped carries on from its checkpoint, as the orchestrator does.
       resume: episode.agentRun ?? null,
       checkpoint: async (run, words) => {
@@ -147,7 +149,6 @@ async function generateAgent(label: string, podcastId: string, episodeId: string
     });
     await patch({
       ...ready({ transcript: result.transcript, wordCount: result.wordCount, interactionId: null }),
-      agentInteractionIds: result.hostInteractionIds,
       agentRun: null,
       audioComplete: false,
       audioDurationSeconds: null,
@@ -186,6 +187,7 @@ async function run(armAId: string, armBId: string, count: number) {
         participantHostIds: [b.hosts[0]!.id],
         ...(draft.productionNotes ? { productionNotes: draft.productionNotes } : {}),
         agentBriefs: draft.agentBriefs,
+        ...(draft.continuityNotes ? { continuityNotes: draft.continuityNotes } : {}),
       };
       epA = await createEpisode(armAId, inputA);
       epB = await createEpisode(armBId, { ...inputB, ...(await prepareAgentEpisode(armBId, b, inputB)) });

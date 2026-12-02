@@ -95,11 +95,8 @@ export const episodeSchema = z.object({
   // interaction context: the next episode's script call and drafts continue from it
   // (continuity.ts). Null/absent: not generated yet, or the podcast opted out.
   interactionId: z.string().min(1).nullable().optional(),
-  // Multi-agent podcasts (Podcast.multiAgent): who knew what in this episode...
+  // Multi-agent podcasts (Podcast.multiAgent): who knew what in this episode.
   agentBriefs: z.array(agentBriefSchema).optional(),
-  // ...and each cast member's stored interaction at the end of it, by person id. A host's
-  // id is where that host's next episode continues from; a guest's is only for this episode.
-  agentInteractionIds: z.record(z.string(), z.string()).nullable().optional(),
   // The conversation being written (see agent.schema.ts); only present while generating.
   agentRun: agentRunSchema.nullable().optional(),
   // "streamable" is no longer set by generation itself (the script is written,

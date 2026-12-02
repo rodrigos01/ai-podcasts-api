@@ -32,7 +32,6 @@ import { otherSplitParts, resolveGuestVoice, resolveHostVoice } from "./voiceRes
 import { chunkTranscript } from "./chunker";
 
 type GeneratedScript = Pick<EpisodeScript, "transcript" | "wordCount" | "interactionId"> & {
-  agentInteractionIds?: Record<string, string>;
 };
 
 /**
@@ -101,8 +100,7 @@ export async function runEpisodeGeneration(podcastId: string, episodeId: string)
         transcript: null,
         ttsChunks: null,
         interactionId: null,
-        agentInteractionIds: null,
-        agentRun: null,
+          agentRun: null,
         generatedAudioSeconds: 0,
         audioComplete: false,
         audioDurationSeconds: null,
@@ -146,23 +144,20 @@ export async function runEpisodeGeneration(podcastId: string, episodeId: string)
     // (or a later part of a split, drafted before the part before it existed)
     // first gets them written by the notes-only call.
     // A multi-agent podcast does not write one script: its speakers are independent
-    // agents that talk (agentEpisode.service.ts), each host continuing their own
-    // conversation from the episodes they were in.
+    // agents that talk (agentEpisode.service.ts), each call stateless. Their memory of
+    // the earlier episodes is the episode's continuity notes, written by the draft call
+    // or, for an episode without them, by the notes-only call (as on a podcast that
+    // opted out of interaction context: usesInteractionContext is false for these).
     const scriptPromise: Promise<GeneratedScript> = isMultiAgent(podcast)
       ? (async () => {
+          const withNotes = await ensureContinuityNotes(podcastId, podcast, episode, sources, wordTarget, patch);
           await patch({ progress: { stage: "conversation", currentWordCount: 0, targetWordRange: wordTarget } });
-          const priorEpisodes = await getPriorEpisodes(
-            podcastId,
-            { id: episode.id, createdAt: episode.createdAt },
-            MAX_HISTORY_EPISODES,
-          );
           const result = await generateAgentEpisode({
             podcast,
-            episode,
+            episode: withNotes,
             cast,
             sources,
             wordTarget,
-            priorEpisodes,
             resume,
             // Every turn: the checkpoint, and the settled transcript with its sealed chunks so a
             // listener can start before the conversation ends (buildAgentProgressPatch).
@@ -172,7 +167,6 @@ export async function runEpisodeGeneration(podcastId: string, episodeId: string)
             transcript: result.transcript,
             wordCount: result.wordCount,
             interactionId: null,
-            agentInteractionIds: result.hostInteractionIds,
           };
         })()
       : usesInteractionContext(podcast)
@@ -222,8 +216,8 @@ export async function runEpisodeGeneration(podcastId: string, episodeId: string)
       transcript: script.transcript,
       ttsChunks,
       interactionId: script.interactionId,
-      // A multi-agent episode's hosts' conversations, which their next episodes continue from.
-      ...("agentInteractionIds" in script ? { agentInteractionIds: script.agentInteractionIds, agentRun: null } : {}),
+      // A multi-agent episode's checkpoint is done with.
+      ...(isMultiAgent(podcast) ? { agentRun: null } : {}),
       status: "ready",
       // A multi-agent episode sealed its chunks as it went and withheld the last one until now,
       // so its audio can't be complete yet; harmless for any other episode (already false).
@@ -266,7 +260,7 @@ export async function runEpisodeGeneration(podcastId: string, episodeId: string)
  * worth failing a generation over. A lost lease still propagates. While the
  * call runs the episode's progress stage is "continuity".
  */
-async function ensureContinuityNotes(
+export async function ensureContinuityNotes(
   podcastId: string,
   podcast: Podcast,
   episode: Episode,

@@ -2,9 +2,8 @@ import type { Episode } from "../../schemas/episode.schema";
 import type { Person } from "../../schemas/person.schema";
 import type { Podcast } from "../../schemas/podcast.schema";
 import type { Source } from "../../schemas/source.schema";
-import type { PriorEpisode } from "../../utils/episodeHistory";
 import { splitKnowledgeNotes } from "../../utils/agentBriefs";
-import { buildEpisodeHistoryBlock, extraInstructionsSection } from "./episodeHistory.prompts";
+import { buildContinuityNotesBlock, extraInstructionsSection } from "./episodeHistory.prompts";
 import { NATURAL_SPEECH_SECTION, TAGS_WITHOUT_BACKCHANNEL, sourceBlock, type WordTarget } from "./scriptGeneration.prompts";
 
 /** The marker a speaker puts at the end of the episode's last turn. */
@@ -12,16 +11,6 @@ export const END_MARKER = "[[END]]";
 
 // Rough conversational speech rate, only to tell the speakers what duration the word target is.
 const WORDS_PER_MINUTE = 155;
-
-/**
- * What a speaker is told about earlier episodes. Their chain holds only the
- * episodes they were in, with everything said aloud in them.
- */
-const SERIES_GUIDANCE = `The show is an ongoing series: what was said, established, joked about or left open in the earlier episodes \
-you were in is your own shared history with the listeners. Let it show naturally, with a callback, a running joke or a follow-up on \
-something left open, but never contradict what those episodes established, don't re-cover their ground unless this episode's topics \
-call for it, and don't reuse an earlier episode's structure, beats, jokes or phrasing to build this one. The show's catchphrases \
-(greetings, sign-offs, segment names) can be reused as they were. Don't recap earlier episodes unless the structure asks for it.`;
 
 /**
  * How a speaker reacts over the other one. The writer of a single script
@@ -62,10 +51,11 @@ ${extraInstructionsSection(podcast.extraInstructions)}
 ${isHost ? "Who you are" : "Your bio"}: ${person.persona}
 
 How this works: the other speaker is a separate person, and you cannot see their thoughts, their notes or what they were \
-told about this episode, only what they say out loud. The first message you get for an episode is its brief, with the \
-title, the topics and the material that was given to you alone. After that, each message is what the other speaker just \
-said, written as "Label: their words". A message can end with a note in square brackets that starts with "Producer": it \
-comes from the studio, only you see it, it is never said out loud and you never mention it.
+told about this episode, only what they say out loud. Every message you get has the same parts: the brief for this \
+episode (its title, topics and the material that was given to you alone), then the conversation so far with each line \
+written as "Name: their words", and sometimes, at the end, a note in square brackets that starts with "Producer": it \
+comes from the studio, only you see it, it is never said out loud and you never mention it. You reply with only the \
+next thing you say.
 
 Reply with only your next turn: the words you say, in the show's language${languageLine}, as plain text, with no speaker \
 label (except when you backchannel, see below), no quotation marks, no brackets or other decoration around it. Optionally add a second line "Style: " followed by \
@@ -80,7 +70,7 @@ the audience for the host. You only react and take part until the host does thos
 own line after your words. Never use it otherwise.
 
 What you know: your persona${isHost ? "" : " (your bio)"}, the brief of this episode with the sources and briefing it gives you, what has been said \
-aloud in this conversation${isHost ? ", and your earlier episodes of this show when they are in this conversation" : ""}. Nothing else: you \
+aloud in the conversation so far${isHost ? ", and the notes on the show's earlier episodes in the brief, when it has them" : ""}. Nothing else: you \
 don't know what the other speaker has read or was told unless they say so, and you only explain what your persona, bio and \
 experience would plausibly give you. If the other speaker brings up something you haven't read or wouldn't know, react as \
 you really would: ask about it, say you don't know, or take it as their account. Never pretend to have read what you \
@@ -132,18 +122,19 @@ export interface AgentBriefMessageInput {
   sources: Source[];
   /** What this speaker was told on top of their sources. */
   briefing?: string;
-  /** The speaker's earlier episodes, when their chain could not be built or continued: they go in the brief itself. */
-  history?: PriorEpisode[];
-  /** Whether the earlier episodes are already in the conversation (a host whose chain continues). */
-  remembersSeries: boolean;
-  /** Who gets to speak first: either this speaker, or the other one with this opening line. */
-  opening: { you: true } | { you: false; line: string };
+  /** The notes on the show's earlier episodes (Episode.continuityNotes), when it has any. */
+  continuityNotes?: string;
+  /** The conversation so far, as recorded; empty when this speaker opens the episode. */
+  conversation: { speaker: string; text: string }[];
 }
 
 /**
- * The first message a speaker gets for an episode. It carries everything that
- * is theirs alone (their sources and briefing) once, into their own stored
- * conversation, so later turns only need to say what the other speaker said.
+ * The whole message a speaker gets for one turn. Nothing is stored between
+ * turns (no interaction chain: a chained call carried whatever the model wrote
+ * beyond its answer into the next one, see AGENTS.md), so every call sends the
+ * brief (everything that is theirs alone: sources and briefing), then the
+ * conversation exactly as recorded. The brief and the earlier lines come first
+ * and stay identical from call to call, so the provider can cache the prefix.
  */
 export function buildAgentBriefMessage(input: AgentBriefMessageInput): string {
   const { episode, wordTarget } = input;
@@ -156,11 +147,7 @@ export function buildAgentBriefMessage(input: AgentBriefMessageInput): string {
     ? `The other speaker is ${input.other.name}, ${input.youAreHost ? "your co-host" : "a host of the show"}. About them: ${input.other.persona}`
     : `The other speaker is ${input.other.name}, the guest of this episode. Their bio: ${input.other.persona}`;
 
-  const memory = input.remembersSeries
-    ? `\n\nYour earlier episodes of this show are already in this conversation, with everything said aloud in each. ${SERIES_GUIDANCE}`
-    : input.history && input.history.length > 0
-      ? `\n\n${buildEpisodeHistoryBlock(input.history, input.podcast)}`
-      : "";
+  const memory = input.continuityNotes ? `\n\n${buildContinuityNotesBlock(input.continuityNotes)}` : "";
 
   const material =
     input.sources.length > 0
@@ -168,9 +155,14 @@ export function buildAgentBriefMessage(input: AgentBriefMessageInput): string {
       : "You were given no source material for this episode: you only have your persona and what is said in the conversation.";
   const briefing = input.briefing ? `\n\nYour private briefing for this episode (the other speaker was not told this): ${input.briefing}` : "";
 
-  const start = input.opening.you
-    ? `You open the episode. Write your first turn.`
-    : `${input.otherLabel} opens the episode. This is their first turn:\n\n${input.otherLabel}: ${input.opening.line}\n\nWrite your reply.`;
+  const start =
+    input.conversation.length === 0
+      ? "You open the episode. Write your first turn."
+      : `The conversation so far, each line written as "Name: their words" (your own lines carry your name):
+
+${input.conversation.map((turn) => `${turn.speaker}: ${turn.text}`).join("\n\n")}
+
+Write your next turn.`;
 
   return `A new episode of the show is being recorded.
 
@@ -184,17 +176,6 @@ episode. You don't have to count: the studio will tell you when to start closing
 ${material}${briefing}
 
 ${start}`;
-}
-
-/** What the other speaker said, as the next message to a speaker. */
-export function buildTurnMessage(otherLabel: string, text: string, producerNote?: string): string {
-  return `${otherLabel}: ${text}${producerNote ? `\n\n${producerNote}` : ""}`;
-}
-
-/** Tells a speaker what the other one slipped into their last turn, so their own record of it matches the recording. */
-export function buildReactionNote(otherLabel: string, recordedTurn: string): string {
-  return `[Producer: while you were speaking, ${otherLabel} reacted over you. As recorded, your last turn went: "${recordedTurn}" \
-Never mention this note.]`;
 }
 
 /**
@@ -229,8 +210,3 @@ turn with ${END_MARKER}. Never mention this note.]`;
 
 export const KEEP_GOING_NOTE = `[Producer: the episode is much shorter than its target, so it can't end yet. Keep going with the topics \
 not yet covered. Never mention this note.]`;
-
-/** Sent to the speaker who did not get the last word, so their conversation ends with the whole episode. */
-export function buildEpisodeOverMessage(otherLabel: string, text: string): string {
-  return `${otherLabel}: ${text}\n\n[Producer: that was the last line and the episode is over. Reply with just "OK".]`;
-}

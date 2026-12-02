@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { FieldPath, FieldValue } from "firebase-admin/firestore";
+import { FieldValue } from "firebase-admin/firestore";
 import { firestore } from "../config/firebase";
 import { deleteEpisodeAudio } from "../storage/audioCache.repository";
 import type { Episode, EpisodeCreateInput, EpisodeUpdateInput } from "../schemas/episode.schema";
@@ -161,15 +161,10 @@ export async function deleteEpisode(podcastId: string, episodeId: string): Promi
  * (episodeGeneration/continuity.ts); the transcripts themselves are kept.
  */
 export async function clearInteractionIdsAfter(podcastId: string, anchor: EpisodeAnchor): Promise<void> {
-  const stale = episodesAfter(await listEpisodes(podcastId), anchor).filter(
-    (episode) => episode.interactionId || episode.agentInteractionIds,
-  );
+  const stale = episodesAfter(await listEpisodes(podcastId), anchor).filter((episode) => episode.interactionId);
   if (stale.length === 0) return;
   const batch = firestore.batch();
-  // A multi-agent episode's hosts' interactions descend from `anchor` the same way.
-  for (const episode of stale) {
-    batch.update(episodesCollection(podcastId).doc(episode.id), { interactionId: null, agentInteractionIds: null });
-  }
+  for (const episode of stale) batch.update(episodesCollection(podcastId).doc(episode.id), { interactionId: null });
   await batch.commit();
 }
 
@@ -190,27 +185,6 @@ export async function setInteractionIdIfCurrent(
     const snap = await tx.get(ref);
     if (!snap.exists || snap.data()?.transcript !== transcript) return;
     tx.update(ref, { interactionId });
-  });
-}
-
-/**
- * Records `interactionId` as one person's stored interaction through this
- * episode (a rebuilt host chain, see agentContinuity.ts), unless the episode's
- * transcript has changed since it was built from it.
- */
-export async function setAgentInteractionIdIfCurrent(
-  podcastId: string,
-  episodeId: string,
-  transcript: string,
-  personId: string,
-  interactionId: string,
-): Promise<void> {
-  const ref = episodesCollection(podcastId).doc(episodeId);
-  await firestore.runTransaction(async (tx) => {
-    const snap = await tx.get(ref);
-    if (!snap.exists || snap.data()?.transcript !== transcript) return;
-    // A FieldPath, not a dotted string: person ids are UUIDs, which have hyphens.
-    tx.update(ref, new FieldPath("agentInteractionIds", personId), interactionId);
   });
 }
 

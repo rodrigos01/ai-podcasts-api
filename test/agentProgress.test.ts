@@ -4,7 +4,7 @@ import { parseScriptTurns } from "../src/utils/scriptText";
 import type { AgentRun } from "../src/schemas/agent.schema";
 
 const target = { min: 100, max: 200 };
-const run = (turns: AgentRun["turns"]): AgentRun => ({ turns, interactionIds: {}, briefed: [] });
+const run = (turns: AgentRun["turns"]): AgentRun => ({ turns });
 const turn = (speaker: string, text = "word ".repeat(30).trim()) => ({ speaker, text });
 const alternating = (n: number) => Array.from({ length: n }, (_, i) => turn(i % 2 === 0 ? "Penny" : "Ruiz", `line ${i}`));
 

@@ -3,6 +3,7 @@ import { episodeWizardResponseSchema } from "../src/schemas/wizard.schema";
 import { episodeCreateSchema } from "../src/schemas/episode.schema";
 import { agentBriefsSection, episodeWizardSystemInstruction } from "../src/llm/prompts/episodeWizard.prompts";
 import { isMultiAgent } from "../src/utils/multiAgent";
+import { usesInteractionContext } from "../src/utils/interactionContext";
 import type { Podcast } from "../src/schemas/podcast.schema";
 
 const person = { name: "Dr. Ruiz", persona: "p", voice: "warm" };
@@ -50,6 +51,11 @@ describe("multi-agent podcasts", () => {
     expect(isMultiAgent(base)).toBe(false);
     expect(isMultiAgent({ ...base, multiAgent: false })).toBe(false);
     expect(isMultiAgent({ ...base, multiAgent: true })).toBe(true);
+  });
+  it("never chains: its drafts write continuity notes instead, and only its speakers' calls are stateless", () => {
+    expect(usesInteractionContext(base)).toBe(true);
+    expect(usesInteractionContext({ ...base, multiAgent: true })).toBe(false);
+    expect(usesInteractionContext({ ...base, multiAgent: false, useInteractionContext: false })).toBe(false);
   });
   it("asks the draft for briefs, naming the hosts' ids, only then", () => {
     expect(episodeWizardSystemInstruction(base, "short", [])).not.toContain("agentBriefs");

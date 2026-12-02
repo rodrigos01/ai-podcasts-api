@@ -34,8 +34,6 @@ function seats(): [AgentSeat, AgentSeat] {
     systemInstruction: `system of ${name}`,
     sources,
     ...(briefing ? { briefing } : {}),
-    briefed: false,
-    remembersSeries: false,
   });
   return [
     make("h", "Penny", true, [source("A", "PENNY-ONLY-SOURCE")], "SECRET-BRIEFING-OF-PENNY"),
@@ -47,16 +45,15 @@ const words = (n: number) => Array.from({ length: n }, () => "word").join(" ");
 
 /** A speaker model that replays scripted replies per speaker, recording what it was asked. */
 function fakeSpeak(replies: Record<string, string[]>) {
-  const calls: (SpeakRequest & { who: string; returned: string })[] = [];
+  const calls: (SpeakRequest & { who: string })[] = [];
   const counters: Record<string, number> = {};
   const speak: Speak = async (request) => {
     const who = request.systemInstruction.replace("system of ", "");
     const n = (counters[who] = (counters[who] ?? 0) + 1);
     const reply = replies[who]?.[n - 1] ?? words(4);
-    const returned = `${who}-${n}`;
-    calls.push({ ...request, who, returned });
+    calls.push({ ...request, who });
     if (reply === "THROW") throw new Error("api down");
-    return { text: reply, interactionId: returned };
+    return { text: reply };
   };
   return { speak, calls };
 }
@@ -128,7 +125,7 @@ describe("pacing", () => {
 });
 
 describe("runAgentConversation", () => {
-  it("alternates, gives each speaker only their own material and chains each speaker's own interaction", async () => {
+  it("alternates, gives each speaker only their own material, and resends the recorded conversation every call", async () => {
     const { speak, calls } = fakeSpeak({
       Penny: [words(30), words(30), `${words(50)} ${END_MARKER}`],
       Ruiz: [words(30), words(30)],
@@ -136,27 +133,39 @@ describe("runAgentConversation", () => {
     const result = await runAgentConversation({ podcast, episode, wordTarget: target, seats: seats(), speak });
 
     expect(calls.map((c) => c.who).slice(0, 5)).toEqual(["Penny", "Ruiz", "Penny", "Ruiz", "Penny"]);
+    // stateless: nothing is chained from one call to the next
+    expect(calls.every((c) => !("previousInteractionId" in c))).toBe(true);
 
     const [p1, r1, p2] = calls;
     expect(p1!.prompt).toContain("PENNY-ONLY-SOURCE");
     expect(p1!.prompt).toContain("SECRET-BRIEFING-OF-PENNY");
     expect(p1!.prompt).not.toContain("RUIZ-ONLY-SOURCE");
     expect(p1!.prompt).toContain("You open the episode");
-    expect(p1!.previousInteractionId).toBeUndefined();
+    expect(p1!.prompt).not.toContain("The conversation so far");
 
     expect(r1!.prompt).toContain("RUIZ-ONLY-SOURCE");
     expect(r1!.prompt).not.toContain("PENNY-ONLY-SOURCE");
     expect(r1!.prompt).not.toContain("SECRET-BRIEFING-OF-PENNY");
     expect(r1!.prompt).not.toContain("Who knows what");
+    expect(r1!.prompt).toContain(`The conversation so far`);
     expect(r1!.prompt).toContain(`Penny: ${words(30)}`);
-    expect(r1!.previousInteractionId).toBeUndefined();
 
-    // later turns only carry what the other said, and continue the speaker's own conversation
-    expect(p2!.prompt.startsWith(`Ruiz: ${words(30)}`)).toBe(true);
-    expect(p2!.previousInteractionId).toBe(p1!.returned);
+    // every call carries the brief, then the whole conversation as recorded, in order
+    expect(p2!.prompt).toContain("PENNY-ONLY-SOURCE");
+    expect(p2!.prompt).toContain(`Penny: ${words(30)}\n\nRuiz: ${words(30)}\n\nWrite your next turn.`);
 
     expect(result.transcript.startsWith(`Penny: ${words(30)}\n\nRuiz: ${words(30)}`)).toBe(true);
     expect(result.turnCount).toBe(5);
+  });
+
+  it("puts the episode's continuity notes in both speakers' brief", async () => {
+    const { speak, calls } = fakeSpeak({ Penny: [words(150)], Ruiz: [words(10)] });
+    await runAgentConversation({
+      podcast, wordTarget: target, seats: seats(), speak,
+      episode: { ...episode, continuityNotes: "NOTE-ABOUT-EPISODE-TWO" } as Episode,
+    });
+    expect(calls[0]!.prompt).toContain("NOTE-ABOUT-EPISODE-TWO");
+    expect(calls[1]!.prompt).toContain("NOTE-ABOUT-EPISODE-TWO");
   });
 
   it("tells each speaker once when the minimum is reached, and the closing speaker's marker ends the episode", async () => {
@@ -170,11 +179,8 @@ describe("runAgentConversation", () => {
     expect(notes).toEqual(["Penny", "Ruiz"]);
     expect(result.transcript.endsWith(words(30))).toBe(true);
     expect(result.transcript).not.toContain(END_MARKER);
-    // the speaker who did not get the last word hears it, so their conversation holds the whole episode
-    const last = calls[calls.length - 1]!;
-    expect(last.who).toBe("Ruiz");
-    expect(last.prompt).toContain("the episode is over");
-    expect(result.interactionIds["g"]).toBe(last.returned);
+    // nothing is sent after the last line: there is no conversation to complete
+    expect(calls[calls.length - 1]!.who).toBe("Penny");
   });
 
   it("sends a closing-turn note at the maximum and cuts the conversation off if nobody ends it", async () => {
@@ -222,9 +228,9 @@ describe("runAgentConversation", () => {
     const retry = fakeSpeak({ Penny: ["Ruiz: nope", words(120)], Ruiz: [] });
     const spy = vi.spyOn(console, "warn").mockImplementation(() => {});
     await runAgentConversation({ podcast, episode, wordTarget: target, seats: seats(), speak: retry.speak });
-    expect(retry.calls[0]!.previousInteractionId).toBeUndefined();
-    expect(retry.calls[1]!.previousInteractionId).toBeUndefined();
     expect(retry.calls[1]!.who).toBe("Penny");
+    // the retry sends the same brief and conversation, plus why the reply was rejected
+    expect(retry.calls[1]!.prompt.startsWith(retry.calls[0]!.prompt)).toBe(true);
 
     const broken = fakeSpeak({ Penny: Array(MAX_TURN_ATTEMPTS).fill("Ruiz: nope") });
     await expect(
@@ -234,7 +240,7 @@ describe("runAgentConversation", () => {
     spy.mockRestore();
   });
 
-  it("records a backchannel in the other speaker's turn and tells them what was recorded", async () => {
+  it("records a backchannel in the other speaker's turn, which every later prompt then shows", async () => {
     // Ruiz's reply is a backchannel on Penny's turn plus his own turn
     const replies = {
       Penny: ["The diary ends in the middle of a sentence.", words(150)],
@@ -245,19 +251,7 @@ describe("runAgentConversation", () => {
     expect(result.transcript.startsWith("Penny: The diary ends in the |wait, really?| middle of a sentence.\n\nRuiz: Okay, go on.")).toBe(true);
     const third = fake.calls[2]!;
     expect(third.who).toBe("Penny");
-    expect(third.prompt).toContain("Ruiz: Okay, go on.");
-    expect(third.prompt).toContain("reacted over you");
-    expect(third.prompt).toContain("|wait, really?|");
-  });
-
-  it("continues a host's stored conversation from their earlier episodes", async () => {
-    const s = seats();
-    s[0].interactionId = "host-chain";
-    s[0].remembersSeries = true;
-    const { speak, calls } = fakeSpeak({ Penny: [words(150)], Ruiz: [words(10)] });
-    await runAgentConversation({ podcast, episode, wordTarget: target, seats: s, speak });
-    expect(calls[0]!.previousInteractionId).toBe("host-chain");
-    expect(calls[0]!.prompt).toContain("earlier episodes of this show are already in this conversation");
+    expect(third.prompt).toContain("Penny: The diary ends in the |wait, really?| middle of a sentence.\n\nRuiz: Okay, go on.");
   });
 
   it("checkpoints before the first turn and after every turn, and a resumed run carries on from there", async () => {
@@ -281,10 +275,10 @@ describe("runAgentConversation", () => {
     const result = await runAgentConversation({
       podcast, episode, wordTarget: target, seats: seats(), speak: resumed.speak, resume: saved,
     });
-    // six turns were written, so Penny speaks next, continuing her own stored conversation
+    // six turns were written, so Penny speaks next, with those six lines in her prompt
     expect(resumed.calls[0]!.who).toBe("Penny");
-    expect(resumed.calls[0]!.previousInteractionId).toBe("Penny-3");
-    expect(resumed.calls[0]!.prompt.startsWith(`Ruiz: ${words(10)}`)).toBe(true);
+    expect(resumed.calls[0]!.prompt).toContain(`Ruiz: ${words(10)}\n\nWrite your next turn.`);
+    expect(resumed.calls[0]!.prompt.split(`Penny: ${words(10)}`).length - 1).toBe(3);
     expect(result.turnCount).toBe(7);
   });
 });

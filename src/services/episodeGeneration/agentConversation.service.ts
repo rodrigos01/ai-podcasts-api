@@ -1,11 +1,8 @@
-import { generatePlainTextWithId, PreviousInteractionNotFoundError } from "../../llm/geminiClient";
+import { generatePlainTextWithId } from "../../llm/geminiClient";
 import {
   buildAgentBriefMessage,
-  buildEpisodeOverMessage,
   buildProgressNote,
-  buildReactionNote,
   buildRejectionNote,
-  buildTurnMessage,
   END_MARKER,
   FINAL_NOTE,
   KEEP_GOING_NOTE,
@@ -17,7 +14,6 @@ import type { Episode } from "../../schemas/episode.schema";
 import type { Person } from "../../schemas/person.schema";
 import type { Podcast } from "../../schemas/podcast.schema";
 import type { Source } from "../../schemas/source.schema";
-import type { PriorEpisode } from "../../utils/episodeHistory";
 import { matchLabelPrefix, parseScriptTurns, type ScriptTurn } from "../../utils/scriptText";
 import { countWords } from "../../utils/wordCount";
 import { cleanScriptTurns, validateTurnTags } from "./scriptGeneration.service";
@@ -172,58 +168,58 @@ export interface AgentSeat {
   /** Only the sources this speaker may read. */
   sources: Source[];
   briefing?: string;
-  /** Where the speaker's conversation continues from; changes with every turn they take. */
-  interactionId?: string;
-  /** Whether they already got the episode's brief. */
-  briefed: boolean;
-  /** The earlier episodes are already in `interactionId`'s conversation. */
-  remembersSeries: boolean;
-  /** The speaker's earlier episodes, sent in their brief when there is no conversation to continue. */
-  history?: PriorEpisode[];
 }
 
 export interface SpeakRequest {
   systemInstruction: string;
   prompt: string;
-  previousInteractionId?: string;
 }
 
 /** The one model call of a turn; replaceable so the loop can be tested without the API. */
-export type Speak = (request: SpeakRequest) => Promise<{ text: string; interactionId: string }>;
+export type Speak = (request: SpeakRequest) => Promise<{ text: string }>;
 
-export const speakWithGemini: Speak = ({ systemInstruction, prompt, previousInteractionId }) => {
+/**
+ * A speaker's turn is a stateless call: nothing is stored server-side and nothing is chained. Chained calls
+ * (`previous_interaction_id`) were tried first and dropped: the model kept writing after its answer (9-41 extra
+ * outputs, the other speaker's lines, its own next turns and a goodbye), all of it stored in the speaker's
+ * conversation, so the speaker "remembered" a script that differed from the recording; and they failed with a
+ * 400 or a runaway in about half the conversations longer than ~8 turns. Stateless calls with the recorded
+ * conversation resent each time ran 16 of 16 clean. Multi-agent podcasts only: every other text call is unchanged.
+ */
+export const speakWithGemini: Speak = async ({ systemInstruction, prompt }) => {
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error(`Gemini call timed out after ${SPEAK_TIMEOUT_MS / 1000}s`)), SPEAK_TIMEOUT_MS);
   });
-  return Promise.race([
-    generatePlainTextWithId({
-      systemInstruction,
-      prompt,
-      thinkingLevel: TURN_THINKING_LEVEL,
-      // A turn is one paragraph (a Style line and a backchannel are separated by a single newline).
-      // Without a stop, a reply to a message ending in a producer note carried on by itself, writing the
-      // other speaker's lines and its own further turns (and a goodbye), all stored in the speaker's own
-      // conversation: 9-13 outputs per call in a probe, one with the stop.
-      stopSequences: ["\n\n"],
-      firstOutputOnly: true,
-      // Kept server-side so the speaker's next call (and, for a host, their next episode) can continue from it.
-      store: true,
-      ...(previousInteractionId ? { previousInteractionId } : {}),
-    }),
-    timeout,
-  ]).finally(() => clearTimeout(timer));
+  try {
+    return await Promise.race([
+      generatePlainTextWithId({
+        systemInstruction,
+        prompt,
+        thinkingLevel: TURN_THINKING_LEVEL,
+        // A turn is one paragraph (a Style line and a backchannel are separated by a single newline).
+        stopSequences: ["\n\n"],
+        // The first output of the reply, not `output_text` (the last one).
+        firstOutputOnly: true,
+        store: false,
+      }),
+      timeout,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 };
 
 export interface ConversationInput {
   podcast: Podcast;
+  /** The episode being written; its `continuityNotes` (when it has any) go in every speaker's brief. */
   episode: Episode;
   wordTarget: WordTarget;
   /** The two speakers, the one that opens first. */
   seats: [AgentSeat, AgentSeat];
   /** The checkpoint to continue from, when this run replaces one that was lost. */
   resume?: AgentRun | null;
-  /** Called every `CHECKPOINT_EVERY_TURNS` turns, and once before the first (not on a resume). */
+  /** Called after every turn, and once before the first (not on a resume). */
   onCheckpoint?: (run: AgentRun, wordCount: number) => Promise<void>;
   speak?: Speak;
 }
@@ -232,8 +228,6 @@ export interface ConversationResult {
   transcript: string;
   wordCount: number;
   turnCount: number;
-  /** Each speaker's last interaction, by person id. */
-  interactionIds: Record<string, string>;
 }
 
 interface Turn {
@@ -243,12 +237,12 @@ interface Turn {
 }
 
 /**
- * Writes an episode by letting its two speakers talk: one independent
- * conversation per speaker, each only ever told what the other said aloud, and
- * what is theirs alone (their sources and private briefing) in their own brief.
- * They take strict turns. The loop brings back the mechanical length control the
- * single script call can't have: producer notes tell the speakers to close once the
- * word range is reached, and the conversation is cut off if nobody does.
+ * Writes an episode by letting its two speakers talk: one independent agent per
+ * speaker, each only ever told what the other said aloud, plus what is theirs
+ * alone (their sources and private briefing) in their own brief. They take strict
+ * turns. The loop brings back the mechanical length control the single script call
+ * can't have: producer notes tell the speakers how far along the episode is and to
+ * close once the word range is reached, and the conversation is cut off if nobody does.
  */
 export async function runAgentConversation(input: ConversationInput): Promise<ConversationResult> {
   const speak = input.speak ?? speakWithGemini;
@@ -264,27 +258,9 @@ export async function runAgentConversation(input: ConversationInput): Promise<Co
       words += countWords(turn.text);
       wordsAtTurn.push(words);
     }
-    for (const seat of seats) {
-      const id = input.resume.interactionIds[seat.person.id];
-      if (id) {
-        seat.interactionId = id;
-        seat.remembersSeries = seat.isHost;
-      }
-      seat.briefed = input.resume.briefed.includes(seat.person.id);
-    }
   }
 
-  const checkpoint = () =>
-    input.onCheckpoint?.(
-      {
-        turns,
-        interactionIds: Object.fromEntries(
-          seats.filter((seat) => seat.interactionId).map((seat) => [seat.person.id, seat.interactionId!]),
-        ),
-        briefed: seats.filter((seat) => seat.briefed).map((seat) => seat.person.id),
-      },
-      words,
-    );
+  const checkpoint = () => input.onCheckpoint?.({ turns }, words);
   if (!input.resume) await checkpoint();
 
   const lastTurn = () => turns[turns.length - 1];
@@ -292,8 +268,6 @@ export async function runAgentConversation(input: ConversationInput): Promise<Co
   const wrapNotified = new Set<string>();
   let keepGoing = false;
   let ended = false;
-  // What the last speaker slipped into the previous turn, for the speaker it was slipped into.
-  let reactionNote: string | undefined;
 
   while (turns.length < MAX_TURNS) {
     const state = pacing(words, input.wordTarget);
@@ -322,14 +296,12 @@ export async function runAgentConversation(input: ConversationInput): Promise<Co
           )
         : undefined;
     const other = seatAfter(seats, current);
-    const reply = await takeTurn(input, speak, current, other, lastTurn(), [note, reactionNote, progress], state === "continue");
-    reactionNote = undefined;
+    const reply = await takeTurn(input, speak, current, other, turns, [note, progress], state === "continue");
     if (reply.reaction) {
-      // The recording keeps the other speaker's turn with the reaction in it.
+      // The recording keeps the other speaker's turn with the reaction in it (and so does every later prompt).
       const previousTurn = lastTurn()!;
       words += countWords(reply.reaction) - countWords(previousTurn.text);
       previousTurn.text = reply.reaction;
-      reactionNote = buildReactionNote(current.label, reply.reaction);
     }
     turns.push(reply.turn);
     words += countWords(reply.turn.text);
@@ -350,23 +322,6 @@ export async function runAgentConversation(input: ConversationInput): Promise<Co
     if (turns.length % CHECKPOINT_EVERY_TURNS === 0) await checkpoint();
   }
 
-  // The speaker who did not get the last word is told it was the end, so their own
-  // conversation (which for a host is their next episode's starting point) holds the whole episode.
-  const closing = lastTurn();
-  if (closing) {
-    const listener = seatAfter(seats, byLabel.get(closing.speaker));
-    if (listener.briefed && listener.interactionId) {
-      await speak({
-        systemInstruction: listener.systemInstruction,
-        prompt: buildEpisodeOverMessage(closing.speaker, closing.text),
-        previousInteractionId: listener.interactionId,
-      })
-        .then((result) => {
-          listener.interactionId = result.interactionId;
-        })
-        .catch((err) => console.warn(`Could not tell ${listener.label} the episode was over:`, err));
-    }
-  }
   if (!ended) {
     console.warn(
       `Conversation for "${input.episode.title}" was cut off after ${turns.length} turns and ${words} words (nobody closed it).`,
@@ -376,14 +331,7 @@ export async function runAgentConversation(input: ConversationInput): Promise<Co
   const transcript = buildTranscript(
     turns.map((turn) => ({ speakerName: turn.speaker, text: turn.text, style: turn.style })),
   );
-  return {
-    transcript,
-    wordCount: countWords(transcript),
-    turnCount: turns.length,
-    interactionIds: Object.fromEntries(
-      seats.filter((seat) => seat.interactionId).map((seat) => [seat.person.id, seat.interactionId!]),
-    ),
-  };
+  return { transcript, wordCount: countWords(transcript), turnCount: turns.length };
 }
 
 function seatAfter(seats: [AgentSeat, AgentSeat], seat: AgentSeat | undefined): AgentSeat {
@@ -396,23 +344,19 @@ async function takeTurn(
   speak: Speak,
   seat: AgentSeat,
   other: AgentSeat,
-  previous: Turn | undefined,
+  turns: Turn[],
   notes: (string | undefined)[],
   /** Before the closing stage: a reply that signs the show off is asked again (except on the last attempt). */
   guardSignOff: boolean,
 ): Promise<ParsedReply> {
+  const previous = turns[turns.length - 1];
   let lastError: unknown;
   let rejection: string | undefined;
   for (let attempt = 1; attempt <= MAX_TURN_ATTEMPTS; attempt++) {
     const allNotes = [...notes, rejection ? buildRejectionNote(rejection) : undefined];
-    const message = buildMessage(input, seat, other, previous, allNotes.filter(Boolean).join("\n\n") || undefined);
+    const message = buildMessage(input, seat, other, turns, allNotes.filter(Boolean).join("\n\n") || undefined);
     try {
-      // A retry continues from the same point: the failed reply was never chained on.
-      const result = await speak({
-        systemInstruction: seat.systemInstruction,
-        prompt: message,
-        ...(seat.interactionId ? { previousInteractionId: seat.interactionId } : {}),
-      });
+      const result = await speak({ systemInstruction: seat.systemInstruction, prompt: message });
       let parsed: ParsedReply;
       try {
         parsed = parseAgentTurn(result.text, seat.label, previous);
@@ -425,18 +369,8 @@ async function takeTurn(
         rejection = "it signs the show off, but the episode is far from over: keep playing the scene, or start a new one";
         throw new Error(`${seat.label} signed the show off before the closing stage`);
       }
-      seat.interactionId = result.interactionId;
-      seat.briefed = true;
       return parsed;
     } catch (err) {
-      if (err instanceof PreviousInteractionNotFoundError && !seat.briefed && seat.interactionId) {
-        // The host's stored conversation is gone (past its retention): start theirs over with
-        // their earlier episodes in the brief, if they have a way to get them.
-        console.warn(`${err.message}; ${seat.label} starts over with their earlier episodes in the brief.`);
-        delete seat.interactionId;
-        seat.remembersSeries = false;
-        continue;
-      }
       lastError = err;
       console.warn(
         `Turn attempt ${attempt}/${MAX_TURN_ATTEMPTS} of ${seat.label} in "${input.episode.title}" failed: ${err instanceof Error ? err.message : err}`,
@@ -450,13 +384,9 @@ function buildMessage(
   input: ConversationInput,
   seat: AgentSeat,
   other: AgentSeat,
-  previous: Turn | undefined,
+  turns: Turn[],
   note: string | undefined,
 ): string {
-  if (seat.briefed) {
-    // A briefed speaker always has something the other one just said to answer.
-    return buildTurnMessage(other.label, previous!.text, note);
-  }
   const brief = buildAgentBriefMessage({
     podcast: input.podcast,
     episode: input.episode,
@@ -469,9 +399,8 @@ function buildMessage(
     otherIsHost: other.isHost,
     sources: seat.sources,
     ...(seat.briefing ? { briefing: seat.briefing } : {}),
-    ...(seat.history ? { history: seat.history } : {}),
-    remembersSeries: seat.remembersSeries,
-    opening: previous ? { you: false, line: previous.text } : { you: true },
+    ...(input.episode.continuityNotes ? { continuityNotes: input.episode.continuityNotes } : {}),
+    conversation: turns,
   });
   return note ? `${brief}\n\n${note}` : brief;
 }
