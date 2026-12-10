@@ -185,6 +185,36 @@ ${HISTORY_IS_NOT_A_TEMPLATE_RULE}
 `;
 }
 
+/**
+ * A/B test (podcast.reinforceRules): the rules of the system instruction repeated at the very end
+ * of the episode's prompt, so they are the most recent text the writer sees however long the history
+ * is. The text is copied from `buildScriptSystemInstruction`.
+ */
+const PLAIN_TEXT_RULE = `- Plain spoken text only (mandatory): the words after each label are exactly what the TTS engine will \
+say, so write them as plain text. No markdown of any kind: no asterisks or underscores for bold or emphasis, no \
+backticks, no bullet points, no numbered or lettered lists, no headings, no arrows or other symbols, and no \
+parenthetical asides or stage notes. Every turn is a single paragraph on one line. Emphasis comes from word \
+choice, and a change in how something sounds goes in a Style line.
+`;
+
+function reinforcementBlock(mode: "repeat" | "repeat+plain" | undefined): string {
+  if (!mode) return "";
+  return `
+
+Before writing, re-read the rules from the system instruction. They apply to every turn of this episode, however \
+the earlier episodes were written:
+${NATURAL_SPEECH_SECTION}${mode === "repeat+plain" ? `${PLAIN_TEXT_RULE}\n` : ""}
+- Each turn is one speaker's label, a colon, a space, and the spoken words. Write the label as plain text, with no \
+brackets, asterisks, or other decoration around it, and use exactly the two labels given above.
+- Angle brackets are only for simple non verbal sounds a speaker can make with their mouth, written as one or two \
+words, such as <laughs>, <gasps> or <sighs>. The only other tag that works is <claps>. A Style line and an \
+angle-bracket tag may only describe something that can be reproduced with audio alone.
+- Always write numbers as words, so that it can be pronounced correctly.
+- Avoid recaps: don't summarize the episode so far, the segment that just ended, or past episodes, unless the \
+podcast structure asks for one.
+- Keep the different speakers as their own individuals, each sounding like their own persona.`;
+}
+
 export function buildScriptGenerationPrompt(
   cast: Cast,
   ctx: ScriptGenerationContext,
@@ -232,5 +262,5 @@ The speaker labels for this episode are exactly "${speakerLabel(a.name, b.name)}
 The script *must* have between ${wordTarget.min}-${wordTarget.max} words (for a ~${minutes}m episode).
 
 Sources:
-${sourceBlock(ctx.sources)}`;
+${sourceBlock(ctx.sources)}${reinforcementBlock(ctx.podcast.reinforceRules)}`;
 }

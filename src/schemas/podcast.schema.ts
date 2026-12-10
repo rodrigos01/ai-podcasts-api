@@ -18,6 +18,9 @@ export const podcastCreateSchema = z.object({
   // Interactions API interaction (the default). Only `false` opts out, onto
   // continuity notes (utils/interactionContext.ts).
   useInteractionContext: z.boolean().optional(),
+  // A/B-test switch (prompt-ab-test skill): repeats the script writer's rules at the end of each
+  // episode's prompt. "repeat" = the existing rules verbatim; "repeat+plain" adds a plain-text rule.
+  reinforceRules: z.enum(["repeat", "repeat+plain"]).optional(),
 });
 
 // POST /podcasts also takes the wizard's voice-design session id, which lets
