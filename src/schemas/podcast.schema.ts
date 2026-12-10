@@ -23,6 +23,9 @@ export const podcastCreateSchema = z.object({
   reinforceRules: z.enum(["repeat", "repeat+plain"]).optional(),
   // A/B-test switch: asks the writer to spend its thinking on checking the finished script against the rules.
   validateInThinking: z.boolean().optional(),
+  // A/B-test switch (continuity-notes path only): the draft and script prompts describe the notes as the hosts'
+  // memories, not a checklist of things to mention.
+  notesAsMemory: z.boolean().optional(),
 });
 
 // POST /podcasts also takes the wizard's voice-design session id, which lets

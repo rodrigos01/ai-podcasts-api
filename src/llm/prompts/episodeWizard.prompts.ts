@@ -69,6 +69,14 @@ this episode otherwise.
 When revising, keep the notes unless the changed topics or guest make other earlier material relevant or \
 irrelevant.`;
 
+/** A/B test (podcast.notesAsMemory): how the notes will be read, added to the draft call's notes rules. */
+const NOTES_AS_MEMORY_DRAFT_RULE = `
+
+How the notes will be used: they simulate the hosts' memories of the earlier episodes. They hold what the hosts \
+would remember, there for the hosts to recall if the conversation brings it up. They are not a checklist of things \
+the hosts need to mention in this episode, so write each point as something remembered, with the context that \
+makes it make sense, and not as an item the episode has to cover.`;
+
 export function episodeWizardSystemInstruction(
   podcast: Podcast,
   length: EpisodeLength,
@@ -86,7 +94,7 @@ when it fits, but don't reuse a past guest just because they existed).`
     : "";
 
   // Only a podcast that opted out of interaction context gets notes written by its drafts.
-  const notesSection = previousEpisodes.length > 0 && !usesInteractionContext(podcast) ? CONTINUITY_NOTES_SECTION : "";
+  const notesSection = previousEpisodes.length > 0 && !usesInteractionContext(podcast) ? CONTINUITY_NOTES_SECTION + (podcast.notesAsMemory ? NOTES_AS_MEMORY_DRAFT_RULE : "") : "";
 
   return `You are the producer for the podcast "${podcast.title}".
 

@@ -63,9 +63,16 @@ Use these${CONTINUITY_GUIDANCE}`;
  * earlier episodes bears on this one, so that is all the writer sees. "" when
  * the draft had nothing to carry over.
  */
-export function buildContinuityNotesBlock(notes: string | undefined): string {
+export function buildContinuityNotesBlock(notes: string | undefined, asMemory = false): string {
   if (!notes) return "";
-  return `Context and continuity notes from the earlier episodes of this podcast (the episodes themselves are not \
+  const memory = asMemory
+    ? `These notes simulate the hosts' memories of the earlier episodes. They are not a checklist of things the \
+hosts need to mention: a host recalls something only when the conversation brings it up, and most of the notes \
+may never come up at all. Don't raise a point just because it is in the notes.
+
+`
+    : "";
+  return `${memory}Context and continuity notes from the earlier episodes of this podcast (the episodes themselves are not \
 shown; these notes hold the context and continuation points that bear on this episode):
 
 ${notes}

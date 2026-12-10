@@ -252,9 +252,9 @@ export function buildScriptGenerationPrompt(
     ? chained
       ? buildChainedHistoryNote()
       : ctx.episode.continuityNotes
-        ? buildContinuityNotesBlock(ctx.episode.continuityNotes)
+        ? buildContinuityNotesBlock(ctx.episode.continuityNotes, ctx.podcast.notesAsMemory)
         : buildEpisodeHistoryBlock(ctx.previousEpisodes ?? [], ctx.podcast)
-    : buildContinuityNotesBlock(ctx.episode.continuityNotes);
+    : buildContinuityNotesBlock(ctx.episode.continuityNotes, ctx.podcast.notesAsMemory);
   const historySection = history
     ? `${history}
 

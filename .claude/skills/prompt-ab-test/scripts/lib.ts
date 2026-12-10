@@ -153,8 +153,8 @@ export async function redraftEpisode(armIds: string[], index: number, prompt: st
     const prior = await getPriorEpisodes(armId, { id: episode.id, createdAt: episode.createdAt }, MAX_HISTORY_EPISODES);
     // Arms with different extra instructions must draft separately: the drafter reads them.
     const extra = (await getPodcast(armId))?.extraInstructions ?? "";
-    const mode = (await getPodcast(armId))?.useInteractionContext ? `chain:${prior[prior.length - 1]?.episode.interactionId}` : "notes";
-    const key = createHash("sha1").update(mode + extra + prior.map((p) => p.episode.transcript).join("\n---\n")).digest("hex");
+    const mode = (await getPodcast(armId))?.useInteractionContext ? `chain:${prior[prior.length - 1]?.episode.interactionId}` : `notes:${(await getPodcast(armId))?.notesAsMemory ?? false}`;
+    const key = createHash("sha1").update(mode + extra + (process.env.UNIQUE_DRAFTS ? armId : "") + prior.map((p) => p.episode.transcript).join("\n---\n")).digest("hex");
     groups.set(key, [...(groups.get(key) ?? []), { armId, label: await armLabel(armId) }]);
   }
   for (const members of groups.values()) {
