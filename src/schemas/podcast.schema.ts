@@ -21,6 +21,8 @@ export const podcastCreateSchema = z.object({
   // A/B-test switch (prompt-ab-test skill): repeats the script writer's rules at the end of each
   // episode's prompt. "repeat" = the existing rules verbatim; "repeat+plain" adds a plain-text rule.
   reinforceRules: z.enum(["repeat", "repeat+plain"]).optional(),
+  // A/B-test switch: asks the writer to spend its thinking on checking the finished script against the rules.
+  validateInThinking: z.boolean().optional(),
 });
 
 // POST /podcasts also takes the wizard's voice-design session id, which lets

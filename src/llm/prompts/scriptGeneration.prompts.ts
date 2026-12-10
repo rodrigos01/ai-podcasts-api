@@ -215,6 +215,16 @@ podcast structure asks for one.
 - Keep the different speakers as their own individuals, each sounding like their own persona.`;
 }
 
+/** A/B test (podcast.validateInThinking): has the writer check its own script while it is still thinking. */
+const VALIDATE_IN_THINKING_BLOCK = `
+
+Before you finish, use your thinking to check the complete script against the rules in the system instruction, \
+turn by turn, and fix every violation in the script itself before writing it out. Check in particular that: the \
+words after every label are plain spoken text, with no markdown or other written-page formatting (no asterisks or \
+underscores, backticks, bullets or lists, headings, arrows, or parenthetical or bracketed notes); every turn is \
+one paragraph on one line; numbers are written as words; no turn is a recap, a list or a mini-lecture; and the \
+turns sound spoken, not written. Do not write the check itself out, only the corrected script.`;
+
 export function buildScriptGenerationPrompt(
   cast: Cast,
   ctx: ScriptGenerationContext,
@@ -262,5 +272,5 @@ The speaker labels for this episode are exactly "${speakerLabel(a.name, b.name)}
 The script *must* have between ${wordTarget.min}-${wordTarget.max} words (for a ~${minutes}m episode).
 
 Sources:
-${sourceBlock(ctx.sources)}${reinforcementBlock(ctx.podcast.reinforceRules)}`;
+${sourceBlock(ctx.sources)}${reinforcementBlock(ctx.podcast.reinforceRules)}${ctx.podcast.validateInThinking ? VALIDATE_IN_THINKING_BLOCK : ""}`;
 }
