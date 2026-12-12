@@ -225,6 +225,11 @@ underscores, backticks, bullets or lists, headings, arrows, or parenthetical or 
 one paragraph on one line; numbers are written as words; no turn is a recap, a list or a mini-lecture; and the \
 turns sound spoken, not written. Do not write the check itself out, only the corrected script.`;
 
+/** A/B test (podcast.sharedCatchUp): the earlier scripts are history only, not a model for how to write. */
+const EARLIER_SCRIPTS_FORMAT_NOTE = `The earlier episodes' scripts were written before the current formatting rules and do not follow them \
+(they use markdown, lists, parenthetical asides and long turns). Use them only for what happened in them, never as \
+a model for how to write: follow the rules in the system instruction.`;
+
 export function buildScriptGenerationPrompt(
   cast: Cast,
   ctx: ScriptGenerationContext,
@@ -236,7 +241,14 @@ export function buildScriptGenerationPrompt(
   const guestBlock = guest
     ? `\n\nThe guest for this episode is ${guest.name} and here's their bio: ${guest.persona}`
     : "";
-  const draft = `Title: ${ctx.episode.title}\nTopics: ${ctx.episode.topics}${ctx.episode.productionNotes ? `\nProduction notes: ${ctx.episode.productionNotes}` : ""
+  const hasHistory = chained || (ctx.previousEpisodes?.length ?? 0) > 0;
+  const productionNotes = [
+    ctx.episode.productionNotes,
+    ctx.podcast.sharedCatchUp && hasHistory ? EARLIER_SCRIPTS_FORMAT_NOTE : undefined,
+  ]
+    .filter(Boolean)
+    .join("\n");
+  const draft = `Title: ${ctx.episode.title}\nTopics: ${ctx.episode.topics}${productionNotes ? `\nProduction notes: ${productionNotes}` : ""
     }`;
 
   const [a, b] = cast.speakers;

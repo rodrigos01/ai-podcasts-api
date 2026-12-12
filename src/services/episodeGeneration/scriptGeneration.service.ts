@@ -9,7 +9,7 @@ import { countWords } from "../../utils/wordCount";
 import { parseScriptTurns, type ScriptTurn } from "../../utils/scriptText";
 import { buildTranscript } from "./transcriptBuilder";
 import { speakerLabel, type Cast } from "./speakerSelection";
-import { usesInteractionContext } from "../../utils/interactionContext";
+import { usesInteractionContext, usesSharedCatchUp } from "../../utils/interactionContext";
 
 const MAX_GENERATION_ATTEMPTS = 3;
 
@@ -210,7 +210,8 @@ async function generateOnce(
     })),
   );
 
-  return { transcript, wordCount: countWords(transcript), interactionId: store ? interactionId : null };
+  // On sharedCatchUp the script's own interaction is never kept: the next episode doesn't chain from it.
+  return { transcript, wordCount: countWords(transcript), interactionId: store && !usesSharedCatchUp(ctx.podcast) ? interactionId : null };
 }
 
 /**

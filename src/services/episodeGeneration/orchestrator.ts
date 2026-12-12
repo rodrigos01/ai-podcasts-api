@@ -22,7 +22,7 @@ import type { Source } from "../../schemas/source.schema";
 import { dependencyAction, isGenerationSuperseded, needsGenerationRestart } from "../../utils/generationLease";
 import { generateEpisodeScript } from "./scriptGeneration.service";
 import { writeContinuityNotes } from "./continuityNotes.service";
-import { usesInteractionContext, withContinuity } from "./continuity";
+import { usesInteractionContext, usesSharedCatchUp, withContinuity, withSharedCatchUp } from "./continuity";
 import { needsContinuityNotes } from "../../utils/continuityNotes";
 import { MAX_HISTORY_EPISODES } from "../../constants/episodeHistory";
 import { selectCast } from "./speakerSelection";
@@ -134,9 +134,13 @@ export async function runEpisodeGeneration(podcastId: string, episodeId: string)
             { id: episode.id, createdAt: episode.createdAt },
             MAX_HISTORY_EPISODES,
           );
-          return withContinuity(podcast, priorEpisodes, ({ previousEpisodes, previousInteractionId }) =>
-            generateEpisodeScript(cast, { podcast, episode, sources, previousEpisodes }, wordTarget, previousInteractionId),
-          );
+          const write = ({ previousEpisodes, previousInteractionId }: { previousEpisodes: typeof priorEpisodes; previousInteractionId?: string }) =>
+            generateEpisodeScript(cast, { podcast, episode, sources, previousEpisodes }, wordTarget, previousInteractionId);
+          // sharedCatchUp: branch from the catch-up the draft was written from if it is still current, else
+          // catch up again; the script's own interaction is not kept (scriptGeneration.service.ts).
+          return usesSharedCatchUp(podcast)
+            ? (await withSharedCatchUp(podcast, priorEpisodes, episode.catchUp, write)).result
+            : withContinuity(podcast, priorEpisodes, write);
         })()
       : ensureContinuityNotes(podcastId, podcast, episode, sources, wordTarget, patch).then(async (withNotes) => {
           await patch({ progress: { stage: "conversation", currentWordCount: 0, targetWordRange: wordTarget } });

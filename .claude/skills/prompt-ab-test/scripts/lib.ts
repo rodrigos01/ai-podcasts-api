@@ -34,7 +34,7 @@ import { NO_VOICE } from "../../../../src/utils/voiceDecision";
 import { chunkTranscript } from "../../../../src/services/episodeGeneration/chunker";
 import { generateEpisodeScript, type EpisodeScript } from "../../../../src/services/episodeGeneration/scriptGeneration.service";
 import { generateSuggestions } from "../../../../src/services/episodeWizard.service";
-import { withContinuity } from "../../../../src/services/episodeGeneration/continuity";
+import { usesInteractionContext, usesSharedCatchUp, withContinuity, withSharedCatchUp, type CatchUp } from "../../../../src/services/episodeGeneration/continuity";
 import { selectCast } from "../../../../src/services/episodeGeneration/speakerSelection";
 
 export const log = (label: string, msg: string) => console.log(`[${new Date().toISOString()}] ${label}: ${msg}`);
@@ -98,10 +98,13 @@ export async function generate(label: string, podcastId: string, episodeId: stri
     const wordTarget = LENGTH_RANGES[episode.length];
     const t0 = Date.now();
     const prior = await getPriorEpisodes(podcast.id, { id: episode.id, createdAt: episode.createdAt }, MAX_HISTORY_EPISODES);
-    const script = await withContinuity(podcast, prior, (c) => {
-      log(label, c.previousInteractionId ? `start (chained from ${c.previousInteractionId})` : podcast.useInteractionContext ? `start (${c.previousEpisodes.length} prior transcripts in the prompt)` : `start (${episode.continuityNotes ? `${episode.continuityNotes.length} chars of continuity notes` : "no continuity notes"})`);
+    const write = (c: { previousEpisodes: typeof prior; previousInteractionId?: string }) => {
+      log(label, c.previousInteractionId ? `start (${usesSharedCatchUp(podcast) ? "branching from catch-up" : "chained from"} ${c.previousInteractionId}${usesSharedCatchUp(podcast) && episode.catchUp?.interactionId === c.previousInteractionId ? ", the draft's" : ""})` : usesInteractionContext(podcast) ? `start (${c.previousEpisodes.length} prior transcripts in the prompt)` : `start (${episode.continuityNotes ? `${episode.continuityNotes.length} chars of continuity notes` : "no continuity notes"})`);
       return generateEpisodeScript(cast, { podcast, episode, sources, previousEpisodes: c.previousEpisodes }, wordTarget, c.previousInteractionId);
-    });
+    };
+    const script = usesSharedCatchUp(podcast)
+      ? (await withSharedCatchUp(podcast, prior, episode.catchUp, write)).result
+      : await withContinuity(podcast, prior, write);
     await patch(ready(script));
     log(label, `done: ${script.wordCount} words (target ${wordTarget.min}-${wordTarget.max}) in ${Math.round((Date.now() - t0) / 1000)}s`);
     return script;
@@ -153,7 +156,7 @@ export async function redraftEpisode(armIds: string[], index: number, prompt: st
     const prior = await getPriorEpisodes(armId, { id: episode.id, createdAt: episode.createdAt }, MAX_HISTORY_EPISODES);
     // Arms with different extra instructions must draft separately: the drafter reads them.
     const extra = (await getPodcast(armId))?.extraInstructions ?? "";
-    const mode = (await getPodcast(armId))?.useInteractionContext ? `chain:${prior[prior.length - 1]?.episode.interactionId}` : `notes:${(await getPodcast(armId))?.notesAsMemory ?? false}`;
+    const mode = usesSharedCatchUp((await getPodcast(armId))!) ? "shared" : usesInteractionContext((await getPodcast(armId))!) ? `chain:${prior[prior.length - 1]?.episode.interactionId}` : `notes:${(await getPodcast(armId))?.notesAsMemory ?? false}`;
     const key = createHash("sha1").update(mode + extra + (process.env.UNIQUE_DRAFTS ? armId : "") + prior.map((p) => p.episode.transcript).join("\n---\n")).digest("hex");
     groups.set(key, [...(groups.get(key) ?? []), { armId, label: await armLabel(armId) }]);
   }
@@ -167,20 +170,29 @@ export async function redraftEpisode(armIds: string[], index: number, prompt: st
     // gemini-4-hydrogen sometimes returns a draft the schema rejects (empty predictedChanges); the app has no
     // retry for that, so the harness retries the draft call a couple of times and logs each failure.
     let result: Awaited<ReturnType<typeof generateSuggestions>> | undefined;
+    // sharedCatchUp: the catch-up the draft branched from, saved on the episode for the script to branch from too
+    // (what the wizard response and the confirm request will carry in the app). Kept across attempts so a retried
+    // draft does not catch up again.
+    let draftCatchUp: CatchUp | null = null;
     for (let attempt = 1; attempt <= 3 && !result; attempt++) {
       try {
         // A draft call has been seen to hang for 10+ minutes (the app has no timeout on it either), so give up
         // after 3 minutes and let the retry loop try again.
+        const draftWith = (c: { previousEpisodes: typeof previousEpisodes; previousInteractionId?: string }) =>
+          generateSuggestions(podcast, sources, episode.length, c.previousEpisodes, prompt, c.previousInteractionId);
         const candidate = await Promise.race([
-          withContinuity(podcast, previousEpisodes, (c) =>
-            generateSuggestions(podcast, sources, episode.length, c.previousEpisodes, prompt, c.previousInteractionId),
-          ),
+          usesSharedCatchUp(podcast)
+            ? withSharedCatchUp(podcast, previousEpisodes, draftCatchUp, draftWith).then((r) => {
+                draftCatchUp = r.catchUp;
+                return r.result;
+              })
+            : withContinuity(podcast, previousEpisodes, draftWith),
           new Promise<never>((_, reject) => setTimeout(() => reject(new Error("draft call timed out after 180s")), 180_000)),
         ]);
         // The model has also returned drafts that pass the schema but are placeholders ("...") or leak its
         // own reasoning into the title; treat those as failed attempts too.
         const d = candidate.suggestions[0]!.episodes[0]!;
-        const bad = isDegenerateDraft(d, !podcast.useInteractionContext && previousEpisodes.length > 0);
+        const bad = isDegenerateDraft(d, !usesInteractionContext(podcast) && previousEpisodes.length > 0);
         if (bad) throw new Error(`degenerate draft (title ${d.title.length} chars, topics ${d.topics.length}, notes ${d.continuityNotes?.length ?? "none"})`);
         result = candidate;
       } catch (err) {
@@ -207,6 +219,7 @@ export async function redraftEpisode(armIds: string[], index: number, prompt: st
           topics: draft.topics,
           productionNotes: draft.productionNotes ?? FieldValue.delete(),
           continuityNotes: draft.continuityNotes ?? FieldValue.delete(),
+          catchUp: draftCatchUp ?? FieldValue.delete(),
           guests: draft.guests.map((g) => ({ ...g, id: randomUUID(), ...NO_VOICE })),
           updatedAt: Date.now(),
         });

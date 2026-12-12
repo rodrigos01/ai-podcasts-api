@@ -1,5 +1,6 @@
 import type { PriorEpisode } from "../../utils/episodeHistory";
 import type { Podcast } from "../../schemas/podcast.schema";
+import type { Source } from "../../schemas/source.schema";
 
 function castNames(podcast: Podcast, { episode }: PriorEpisode): string {
   const hostNames = podcast.hosts
@@ -15,12 +16,26 @@ running joke, a follow-up on something promised, a consistent take on a recurrin
 what an earlier episode established, and don't re-cover ground those episodes already covered in depth unless \
 this episode's topics call for it. Don't recap earlier episodes unless the show's structure asks for it.`;
 
-function formatTranscripts(previousEpisodes: PriorEpisode[], podcast: Podcast): string {
+/** The sources each earlier episode was written from, by episode id. */
+export type SourcesByEpisode = ReadonlyMap<string, Source[]>;
+
+function formatTranscripts(previousEpisodes: PriorEpisode[], podcast: Podcast, sources?: SourcesByEpisode): string {
+  const shown = new Set<string>();
   return previousEpisodes
     .map((prior) => {
       const cast = castNames(podcast, prior);
       const header = `### Episode ${prior.number}: ${prior.episode.title}${cast ? ` (with ${cast})` : ""}`;
-      return `${header}\n${prior.episode.transcript}`;
+      const transcript = `${header}\n${prior.episode.transcript}`;
+      const used = sources?.get(prior.episode.id) ?? [];
+      if (used.length === 0) return transcript;
+      // A source several episodes were written from (the parts of a split) is shown once, at its first use.
+      const blocks = used.map((s) =>
+        shown.has(s.id)
+          ? `#### ${s.title}\n(Same source as shown above.)`
+          : `#### ${s.title}\n${s.contents}`,
+      );
+      for (const s of used) shown.add(s.id);
+      return `${transcript}\n\nSources Episode ${prior.number} was written from:\n${blocks.join("\n\n")}`;
     })
     .join("\n\n");
 }
@@ -88,12 +103,17 @@ follow it as written. Use these notes${CONTINUITY_GUIDANCE}`;
  * for nothing but an acknowledgement. The guidance on how to use them comes
  * with the real call that continues from it (`buildChainedHistoryNote`).
  */
-export function buildCatchUpPrompt(previousEpisodes: PriorEpisode[], podcast: Podcast): string {
-  return `Previous episodes of this podcast, oldest first, with their full transcripts:
+export function buildCatchUpPrompt(
+  previousEpisodes: PriorEpisode[],
+  podcast: Podcast,
+  sources?: SourcesByEpisode,
+): string {
+  const withSources = sources !== undefined && [...sources.values()].some((list) => list.length > 0);
+  return `Previous episodes of this podcast, oldest first, with their full transcripts${withSources ? " and the sources each was written from" : ""}:
 
-${formatTranscripts(previousEpisodes, podcast)}
+${formatTranscripts(previousEpisodes, podcast, sources)}
 
-These episodes are the history of the show so far; the next messages build on them. Reply with just "Understood."`;
+These episodes are the history of the show so far${withSources ? ", and the sources are what that history was written from, so what they cover has already been covered" : ""}; the next messages build on them. Reply with just "Understood."`;
 }
 
 /**

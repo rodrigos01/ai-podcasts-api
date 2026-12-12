@@ -91,6 +91,9 @@ export const episodeSchema = z.object({
   // interaction context: the next episode's script call and drafts continue from it
   // (continuity.ts). Null/absent: not generated yet, or the podcast opted out.
   interactionId: z.string().min(1).nullable().optional(),
+  // A/B test (podcast.sharedCatchUp): the catch-up interaction the draft was written from, which the script
+  // call branches from while `fingerprint` still describes the earlier episodes (utils/catchUpFingerprint.ts).
+  catchUp: z.object({ interactionId: z.string().min(1), fingerprint: z.string().min(1) }).nullable().optional(),
   // "streamable" is no longer set by generation itself (the script is written,
   // chunked, and marked "ready" in one step now that there's no condensation
   // pass after it) but stays in the enum: clients treat both "streamable" and

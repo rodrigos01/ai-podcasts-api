@@ -1,11 +1,14 @@
 import { generatePlainTextWithId, PreviousInteractionNotFoundError } from "../../llm/geminiClient";
-import { buildCatchUpPrompt } from "../../llm/prompts/episodeHistory.prompts";
+import { buildCatchUpPrompt, type SourcesByEpisode } from "../../llm/prompts/episodeHistory.prompts";
 import { setInteractionIdIfCurrent } from "../../data/episode.repository";
+import { getSource } from "../../data/source.repository";
+import type { Episode } from "../../schemas/episode.schema";
+import { catchUpFingerprint } from "../../utils/catchUpFingerprint";
 import type { Podcast } from "../../schemas/podcast.schema";
 import type { PriorEpisode } from "../../utils/episodeHistory";
-import { usesInteractionContext } from "../../utils/interactionContext";
+import { usesInteractionContext, usesSharedCatchUp } from "../../utils/interactionContext";
 
-export { usesInteractionContext };
+export { usesInteractionContext, usesSharedCatchUp };
 
 /**
  * How a call (an episode's script, or a draft of the next episode) learns the
@@ -108,5 +111,79 @@ export async function withContinuity<T>(
   } catch (err) {
     if (!(err instanceof PreviousInteractionNotFoundError)) throw err;
     return run({ previousEpisodes: prior });
+  }
+}
+
+/** The catch-up interaction a draft was written from, and what it was built from (see catchUpFingerprint). */
+export type CatchUp = NonNullable<Episode["catchUp"]>;
+
+export interface SharedCatchUpDeps {
+  /** Sends the earlier transcripts and the sources they were written from, returns the id of that interaction. */
+  catchUp(podcast: Podcast, prior: PriorEpisode[]): Promise<string>;
+}
+
+/** The sources each earlier episode was written from, in the episode's own order. */
+export async function loadPriorSources(podcastId: string, prior: PriorEpisode[]): Promise<SourcesByEpisode> {
+  const ids = [...new Set(prior.flatMap(({ episode }) => episode.sourceIds))];
+  const loaded = new Map((await Promise.all(ids.map((id) => getSource(podcastId, id)))).filter((s) => s !== null).map((s) => [s.id, s]));
+  return new Map(
+    prior.map(({ episode }) => [episode.id, episode.sourceIds.map((id) => loaded.get(id)).filter((s) => s !== undefined)]),
+  );
+}
+
+export const defaultSharedCatchUpDeps: SharedCatchUpDeps = {
+  async catchUp(podcast, prior) {
+    const { interactionId } = await generatePlainTextWithId({
+      systemInstruction: CATCH_UP_SYSTEM_INSTRUCTION(podcast.title),
+      prompt: buildCatchUpPrompt(prior, podcast, await loadPriorSources(podcast.id, prior)),
+      store: true,
+      thinkingLevel: "low",
+    });
+    return interactionId;
+  },
+};
+
+/**
+ * Like `withContinuity`, for a podcast on `sharedCatchUp`: nothing is chained from one episode's script to the
+ * next. Each call branches from one catch-up interaction that carries the earlier transcripts and their
+ * sources, and the draft and the script of an episode branch from the same one (never from each other).
+ * `stored` is the catch-up the episode's draft was written from; it is reused while the earlier episodes are
+ * still what it was built from and the API still has it, and otherwise (no draft catch-up, an earlier episode
+ * changed or the first part of a split got its transcript, expired) a fresh one is made. The catch-up the
+ * call actually used is returned so the caller can keep it (the draft saves it on the episode); null when the
+ * call ran without one. If the catch-up call fails, the call carries the transcripts in its prompt instead.
+ */
+export async function withSharedCatchUp<T>(
+  podcast: Podcast,
+  prior: PriorEpisode[],
+  stored: CatchUp | null | undefined,
+  run: (continuity: Continuity) => Promise<T>,
+  deps: SharedCatchUpDeps = defaultSharedCatchUpDeps,
+): Promise<{ result: T; catchUp: CatchUp | null }> {
+  if (prior.length === 0) return { result: await run({ previousEpisodes: prior }), catchUp: null };
+
+  const fingerprint = catchUpFingerprint(prior);
+  if (stored && stored.fingerprint === fingerprint) {
+    try {
+      return { result: await run({ previousEpisodes: [], previousInteractionId: stored.interactionId }), catchUp: stored };
+    } catch (err) {
+      if (!(err instanceof PreviousInteractionNotFoundError)) throw err;
+      console.warn(`${err.message}; catching the series up again.`);
+    }
+  }
+
+  let interactionId: string;
+  try {
+    interactionId = await deps.catchUp(podcast, prior);
+  } catch (err) {
+    console.warn("Catching the series state up failed; sending the transcripts in the prompt instead.", err);
+    return { result: await run({ previousEpisodes: prior }), catchUp: null };
+  }
+  const catchUp: CatchUp = { interactionId, fingerprint };
+  try {
+    return { result: await run({ previousEpisodes: [], previousInteractionId: interactionId }), catchUp };
+  } catch (err) {
+    if (!(err instanceof PreviousInteractionNotFoundError)) throw err;
+    return { result: await run({ previousEpisodes: prior }), catchUp: null };
   }
 }

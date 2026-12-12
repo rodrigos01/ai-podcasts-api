@@ -26,6 +26,9 @@ export const podcastCreateSchema = z.object({
   // A/B-test switch (continuity-notes path only): the draft and script prompts describe the notes as the hosts'
   // memories, not a checklist of things to mention.
   notesAsMemory: z.boolean().optional(),
+  // A/B-test switch (interaction-context path): one fresh catch-up call per draft, shared by the draft and
+  // the script (each branches from it), instead of a chain of stored script interactions. See continuity.ts.
+  sharedCatchUp: z.boolean().optional(),
 });
 
 // POST /podcasts also takes the wizard's voice-design session id, which lets
