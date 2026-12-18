@@ -185,6 +185,11 @@ ${HISTORY_IS_NOT_A_TEMPLATE_RULE}
 `;
 }
 
+/** Added to the production notes whenever the writer sees earlier scripts: they are history only, not a model for how to write. */
+const EARLIER_SCRIPTS_FORMAT_NOTE = `The earlier episodes' scripts were written before the current formatting rules and do not follow them \
+(they use markdown, lists, parenthetical asides and long turns). Use them only for what happened in them, never as \
+a model for how to write: follow the rules in the system instruction.`;
+
 export function buildScriptGenerationPrompt(
   cast: Cast,
   ctx: ScriptGenerationContext,
@@ -196,7 +201,14 @@ export function buildScriptGenerationPrompt(
   const guestBlock = guest
     ? `\n\nThe guest for this episode is ${guest.name} and here's their bio: ${guest.persona}`
     : "";
-  const draft = `Title: ${ctx.episode.title}\nTopics: ${ctx.episode.topics}${ctx.episode.productionNotes ? `\nProduction notes: ${ctx.episode.productionNotes}` : ""
+  const hasHistory = chained || (ctx.previousEpisodes?.length ?? 0) > 0;
+  const productionNotes = [
+    ctx.episode.productionNotes,
+    hasHistory ? EARLIER_SCRIPTS_FORMAT_NOTE : undefined,
+  ]
+    .filter(Boolean)
+    .join("\n");
+  const draft = `Title: ${ctx.episode.title}\nTopics: ${ctx.episode.topics}${productionNotes ? `\nProduction notes: ${productionNotes}` : ""
     }`;
 
   const [a, b] = cast.speakers;

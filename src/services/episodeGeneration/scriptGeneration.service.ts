@@ -9,7 +9,6 @@ import { countWords } from "../../utils/wordCount";
 import { parseScriptTurns, type ScriptTurn } from "../../utils/scriptText";
 import { buildTranscript } from "./transcriptBuilder";
 import { speakerLabel, type Cast } from "./speakerSelection";
-import { usesInteractionContext } from "../../utils/interactionContext";
 
 const MAX_GENERATION_ATTEMPTS = 3;
 
@@ -17,7 +16,6 @@ export interface EpisodeScript {
   transcript: string;
   wordCount: number;
   /** The stored interaction that wrote it, which the next episode's script and drafts continue from. Null for a podcast that opted out. */
-  interactionId: string | null;
 }
 
 /**
@@ -179,12 +177,12 @@ async function generateOnce(
   const labelA = speakerLabel(a.name, b.name);
   const labelB = speakerLabel(b.name, a.name);
 
-  const store = usesInteractionContext(ctx.podcast);
-  const { text: raw, interactionId } = await generatePlainTextWithId({
+  // Only a call that branches from a catch-up is stored (the API requires it); its own interaction is never reused.
+  const { text: raw } = await generatePlainTextWithId({
     systemInstruction: buildScriptSystemInstruction(ctx),
     prompt: buildScriptGenerationPrompt(cast, ctx, wordTarget, previousInteractionId !== undefined),
     thinkingLevel: "high",
-    store,
+    store: previousInteractionId !== undefined,
     ...(previousInteractionId ? { previousInteractionId } : {}),
   });
 
@@ -210,7 +208,7 @@ async function generateOnce(
     })),
   );
 
-  return { transcript, wordCount: countWords(transcript), interactionId: store ? interactionId : null };
+  return { transcript, wordCount: countWords(transcript) };
 }
 
 /**

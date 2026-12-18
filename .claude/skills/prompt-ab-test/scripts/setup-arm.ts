@@ -7,9 +7,9 @@
  * cleared. Idempotent: an arm found by owner + title that already has episodes
  * is left alone.
  *
- *   npx tsx .claude/skills/prompt-ab-test/scripts/setup-arm.ts [--episodes n] <sourcePodcastId> <templatePodcastId> "<title>" ['{"someFlag":"x"}']
+ *   npx tsx .claude/skills/prompt-ab-test/scripts/setup-arm.ts [--skip n] [--episodes n] <sourcePodcastId> <templatePodcastId> "<title>" ['{"someFlag":"x"}']
  *
- * `--episodes n` copies only the first n episodes (series order). Sources the
+ * `--episodes n` copies only the first n episodes (series order), after `--skip n` has left out the first n. Sources the
  * copied episodes use but the template lacks (the source show may have grown
  * since the template was made) are copied from the source podcast.
  *
@@ -36,6 +36,10 @@ async function main() {
   const limitAt = args.indexOf("--episodes");
   const limit = limitAt >= 0 ? Number(args[limitAt + 1]) : Infinity;
   if (limitAt >= 0) args = args.filter((_, i) => i !== limitAt && i !== limitAt + 1);
+  // --skip n: leave out the source podcast's first n episodes, so a fresh series can start from a later one.
+  const skipAt = args.indexOf("--skip");
+  const skip = skipAt >= 0 ? Number(args[skipAt + 1]) : 0;
+  if (skipAt >= 0) args = args.filter((_, i) => i !== skipAt && i !== skipAt + 1);
   const [sourceId, templateId, title, extrasArg] = args;
   if (!sourceId || !templateId || !title) {
     throw new Error('usage: setup-arm.ts <sourcePodcastId> <templatePodcastId> "<title>" [extrasJson]');
@@ -48,7 +52,7 @@ async function main() {
   const sourceEpisodes = (await podcasts.doc(sourceId).collection("episodes").get()).docs
     .map((d) => d.data() as Episode)
     .sort((x, y) => x.createdAt - y.createdAt || (x.id < y.id ? -1 : 1))
-    .slice(0, limit);
+    .slice(skip, skip + limit);
 
   let arm = (await podcasts.where("ownerId", "==", template.ownerId).where("title", "==", title).get()).docs[0]?.data() as
     | Podcast

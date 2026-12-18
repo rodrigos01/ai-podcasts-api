@@ -14,9 +14,9 @@ export const podcastCreateSchema = z.object({
   // every voice design for this podcast's hosts and guests; absent on
   // podcasts created before it existed, whose voices are designed without one.
   languageCode: languageCodeSchema,
-  // Whether script generation and the episode drafts continue the series' stored
-  // Interactions API interaction (the default). Only `false` opts out, onto
-  // continuity notes (utils/interactionContext.ts).
+  // Whether script generation and the episode drafts branch from a catch-up
+  // call that holds the earlier episodes (the default). Only `false` opts out,
+  // onto continuity notes (utils/interactionContext.ts).
   useInteractionContext: z.boolean().optional(),
 });
 

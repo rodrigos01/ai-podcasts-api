@@ -87,10 +87,11 @@ export const episodeSchema = z.object({
   // What the script writer is told of the earlier episodes: only what bears on
   // this episode (written by the draft call, see episodeWizard.prompts.ts).
   continuityNotes: z.string().min(1).optional(),
-  // The Interactions API id of the call that wrote this episode's script, kept for podcasts on
-  // interaction context: the next episode's script call and drafts continue from it
-  // (continuity.ts). Null/absent: not generated yet, or the podcast opted out.
-  interactionId: z.string().min(1).nullable().optional(),
+  // The catch-up interaction this episode's draft was written from, which the script call branches
+  // from while `fingerprint` still describes the earlier episodes (continuity.ts, utils/catchUpFingerprint.ts).
+  // Nothing in the API sets it yet (the wizard response doesn't carry it), so a script call usually
+  // makes its own catch-up. Old docs may carry a legacy `interactionId` (the chain); it is ignored.
+  catchUp: z.object({ interactionId: z.string().min(1), fingerprint: z.string().min(1) }).nullable().optional(),
   // "streamable" is no longer set by generation itself (the script is written,
   // chunked, and marked "ready" in one step now that there's no condensation
   // pass after it) but stays in the enum: clients treat both "streamable" and

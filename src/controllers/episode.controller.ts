@@ -51,7 +51,7 @@ export async function wizardOptions(req: Request, res: Response) {
   ).filter((s): s is NonNullable<typeof s> => s !== null);
 
   const priorEpisodes = await getPriorEpisodes(podcastId, undefined, MAX_HISTORY_EPISODES);
-  const result = await withContinuity(podcast, priorEpisodes, ({ previousEpisodes, previousInteractionId }) =>
+  const { result } = await withContinuity(podcast, priorEpisodes, null, ({ previousEpisodes, previousInteractionId }) =>
     episodeWizardService.generateSuggestions(
       podcast,
       sources,
@@ -74,7 +74,7 @@ export async function wizardRevise(req: Request, res: Response) {
   const podcast = await requireOwnedPodcast(podcastId, requireUserId(req));
   const input = episodeWizardReviseRequestSchema.parse(req.body);
   const priorEpisodes = await getPriorEpisodes(podcastId, undefined, MAX_HISTORY_EPISODES);
-  const result = await withContinuity(podcast, priorEpisodes, ({ previousEpisodes, previousInteractionId }) =>
+  const { result } = await withContinuity(podcast, priorEpisodes, null, ({ previousEpisodes, previousInteractionId }) =>
     episodeWizardService.reviseSuggestions(
       podcast,
       input.suggestions,
