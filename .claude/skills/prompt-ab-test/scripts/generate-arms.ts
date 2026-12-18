@@ -12,6 +12,8 @@
  *   npx tsx .claude/skills/prompt-ab-test/scripts/generate-arms.ts <seedPodcastId> <lastEpisode> <armId> [<armId> ...]
  *   npx tsx .../generate-arms.ts --only <n> <seedPodcastId> <armId> [<armId> ...]
  *   npx tsx .../generate-arms.ts --from <n> <seedPodcastId> <lastEpisode> <armId> [<armId> ...]
+ *   add `--per-arm` when the variant affects episode 1 itself (e.g. a model test): episode 1 is then generated in every
+ *   arm instead of copied from the seed (the seed argument is ignored).
  *   add `--redraft <notesPodcastId>` to draft each episode from episode 2 on from scratch (episode 1 keeps its stored draft) (see lib.ts's redraftEpisode)
  *   instead of using the stored title/topics/guest; the user prompt of each draft call is the
  *   production notes of the same-numbered episode in <notesPodcastId> (none if it has none).
@@ -36,6 +38,8 @@ async function main() {
   const redraftAt = args.indexOf("--redraft");
   const redraftNotesId = redraftAt >= 0 ? args[redraftAt + 1] : null;
   if (redraftAt >= 0) args = args.filter((_, i) => i !== redraftAt && i !== redraftAt + 1);
+  const perArm = args.includes("--per-arm");
+  if (perArm) args = args.filter((a) => a !== "--per-arm");
   const onlyFlag = flag("--only");
   const fromFlag = flag("--from");
   const prefillTo = onlyFlag ?? fromFlag; // episodes 1..prefillTo-1 come from the seed
@@ -72,13 +76,13 @@ async function main() {
       }
     }
   }
-  if (!startAt && !seedFirst.transcript) {
+  if (!startAt && !perArm && !seedFirst.transcript) {
     const [firstArm] = arms;
     const first = firstArm!.episodes[0]!;
     if (!first.transcript) await generate(`${firstArm!.label}1`, firstArm!.id, first.id);
     seedFirst = (await inSeriesOrder(firstArm!.id))[0]!;
   }
-  for (const arm of startAt ? [] : arms) {
+  for (const arm of startAt || perArm ? [] : arms) {
     const first = arm.episodes[0]!;
     if (first.transcript) continue;
     await writeEpisode(arm.id, first.id, {
@@ -92,7 +96,7 @@ async function main() {
   }
 
   const notesEpisodes = redraftNotesId ? await inSeriesOrder(redraftNotesId) : [];
-  for (let i = startAt ? startAt - 1 : 1; i < last; i++) {
+  for (let i = startAt ? startAt - 1 : perArm ? 0 : 1; i < last; i++) {
     // Each arm drafts (with --redraft) and then generates on its own, so one arm's slow or retried draft
     // does not hold up another arm's script; the episodes still advance in lockstep.
     const redraft = redraftNotesId !== null && i >= (startAt ? startAt - 1 : 1);

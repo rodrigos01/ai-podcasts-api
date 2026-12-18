@@ -50,6 +50,7 @@ export const defaultCatchUpDeps: CatchUpDeps = {
       prompt: buildCatchUpPrompt(prior, podcast, await loadPriorSources(podcast.id, prior)),
       store: true,
       thinkingLevel: "low",
+      ...(podcast.textModel ? { model: podcast.textModel } : {}),
     });
     return interactionId;
   },

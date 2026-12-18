@@ -182,6 +182,7 @@ async function generateOnce(
     systemInstruction: buildScriptSystemInstruction(ctx),
     prompt: buildScriptGenerationPrompt(cast, ctx, wordTarget, previousInteractionId !== undefined),
     thinkingLevel: "high",
+    ...(ctx.podcast.textModel ? { model: ctx.podcast.textModel } : {}),
     store: previousInteractionId !== undefined,
     ...(previousInteractionId ? { previousInteractionId } : {}),
   });
