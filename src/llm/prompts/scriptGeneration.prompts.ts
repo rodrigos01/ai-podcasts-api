@@ -185,47 +185,7 @@ ${HISTORY_IS_NOT_A_TEMPLATE_RULE}
 `;
 }
 
-/**
- * A/B test (podcast.reinforceRules): the rules of the system instruction repeated at the very end
- * of the episode's prompt, so they are the most recent text the writer sees however long the history
- * is. The text is copied from `buildScriptSystemInstruction`.
- */
-const PLAIN_TEXT_RULE = `- Plain spoken text only (mandatory): the words after each label are exactly what the TTS engine will \
-say, so write them as plain text. No markdown of any kind: no asterisks or underscores for bold or emphasis, no \
-backticks, no bullet points, no numbered or lettered lists, no headings, no arrows or other symbols, and no \
-parenthetical asides or stage notes. Every turn is a single paragraph on one line. Emphasis comes from word \
-choice, and a change in how something sounds goes in a Style line.
-`;
-
-function reinforcementBlock(mode: "repeat" | "repeat+plain" | undefined): string {
-  if (!mode) return "";
-  return `
-
-Before writing, re-read the rules from the system instruction. They apply to every turn of this episode, however \
-the earlier episodes were written:
-${NATURAL_SPEECH_SECTION}${mode === "repeat+plain" ? `${PLAIN_TEXT_RULE}\n` : ""}
-- Each turn is one speaker's label, a colon, a space, and the spoken words. Write the label as plain text, with no \
-brackets, asterisks, or other decoration around it, and use exactly the two labels given above.
-- Angle brackets are only for simple non verbal sounds a speaker can make with their mouth, written as one or two \
-words, such as <laughs>, <gasps> or <sighs>. The only other tag that works is <claps>. A Style line and an \
-angle-bracket tag may only describe something that can be reproduced with audio alone.
-- Always write numbers as words, so that it can be pronounced correctly.
-- Avoid recaps: don't summarize the episode so far, the segment that just ended, or past episodes, unless the \
-podcast structure asks for one.
-- Keep the different speakers as their own individuals, each sounding like their own persona.`;
-}
-
-/** A/B test (podcast.validateInThinking): has the writer check its own script while it is still thinking. */
-const VALIDATE_IN_THINKING_BLOCK = `
-
-Before you finish, use your thinking to check the complete script against the rules in the system instruction, \
-turn by turn, and fix every violation in the script itself before writing it out. Check in particular that: the \
-words after every label are plain spoken text, with no markdown or other written-page formatting (no asterisks or \
-underscores, backticks, bullets or lists, headings, arrows, or parenthetical or bracketed notes); every turn is \
-one paragraph on one line; numbers are written as words; no turn is a recap, a list or a mini-lecture; and the \
-turns sound spoken, not written. Do not write the check itself out, only the corrected script.`;
-
-/** A/B test (podcast.sharedCatchUp): the earlier scripts are history only, not a model for how to write. */
+/** Added to the production notes whenever the writer sees earlier scripts: they are history only, not a model for how to write. */
 const EARLIER_SCRIPTS_FORMAT_NOTE = `The earlier episodes' scripts were written before the current formatting rules and do not follow them \
 (they use markdown, lists, parenthetical asides and long turns). Use them only for what happened in them, never as \
 a model for how to write: follow the rules in the system instruction.`;
@@ -244,7 +204,7 @@ export function buildScriptGenerationPrompt(
   const hasHistory = chained || (ctx.previousEpisodes?.length ?? 0) > 0;
   const productionNotes = [
     ctx.episode.productionNotes,
-    ctx.podcast.sharedCatchUp && hasHistory ? EARLIER_SCRIPTS_FORMAT_NOTE : undefined,
+    hasHistory ? EARLIER_SCRIPTS_FORMAT_NOTE : undefined,
   ]
     .filter(Boolean)
     .join("\n");
@@ -264,9 +224,9 @@ export function buildScriptGenerationPrompt(
     ? chained
       ? buildChainedHistoryNote()
       : ctx.episode.continuityNotes
-        ? buildContinuityNotesBlock(ctx.episode.continuityNotes, ctx.podcast.notesAsMemory)
+        ? buildContinuityNotesBlock(ctx.episode.continuityNotes)
         : buildEpisodeHistoryBlock(ctx.previousEpisodes ?? [], ctx.podcast)
-    : buildContinuityNotesBlock(ctx.episode.continuityNotes, ctx.podcast.notesAsMemory);
+    : buildContinuityNotesBlock(ctx.episode.continuityNotes);
   const historySection = history
     ? `${history}
 
@@ -284,5 +244,5 @@ The speaker labels for this episode are exactly "${speakerLabel(a.name, b.name)}
 The script *must* have between ${wordTarget.min}-${wordTarget.max} words (for a ~${minutes}m episode).
 
 Sources:
-${sourceBlock(ctx.sources)}${reinforcementBlock(ctx.podcast.reinforceRules)}${ctx.podcast.validateInThinking ? VALIDATE_IN_THINKING_BLOCK : ""}`;
+${sourceBlock(ctx.sources)}`;
 }

@@ -14,21 +14,10 @@ export const podcastCreateSchema = z.object({
   // every voice design for this podcast's hosts and guests; absent on
   // podcasts created before it existed, whose voices are designed without one.
   languageCode: languageCodeSchema,
-  // Whether script generation and the episode drafts continue the series' stored
-  // Interactions API interaction (the default). Only `false` opts out, onto
-  // continuity notes (utils/interactionContext.ts).
+  // Whether script generation and the episode drafts branch from a catch-up
+  // call that holds the earlier episodes (the default). Only `false` opts out,
+  // onto continuity notes (utils/interactionContext.ts).
   useInteractionContext: z.boolean().optional(),
-  // A/B-test switch (prompt-ab-test skill): repeats the script writer's rules at the end of each
-  // episode's prompt. "repeat" = the existing rules verbatim; "repeat+plain" adds a plain-text rule.
-  reinforceRules: z.enum(["repeat", "repeat+plain"]).optional(),
-  // A/B-test switch: asks the writer to spend its thinking on checking the finished script against the rules.
-  validateInThinking: z.boolean().optional(),
-  // A/B-test switch (continuity-notes path only): the draft and script prompts describe the notes as the hosts'
-  // memories, not a checklist of things to mention.
-  notesAsMemory: z.boolean().optional(),
-  // A/B-test switch (interaction-context path): one fresh catch-up call per draft, shared by the draft and
-  // the script (each branches from it), instead of a chain of stored script interactions. See continuity.ts.
-  sharedCatchUp: z.boolean().optional(),
 });
 
 // POST /podcasts also takes the wizard's voice-design session id, which lets

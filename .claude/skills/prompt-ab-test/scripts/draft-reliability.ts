@@ -31,7 +31,7 @@ async function main() {
       const t0 = Date.now();
       try {
         const result = await Promise.race([
-          withContinuity(podcast, prior, (c) => generateSuggestions(podcast, sources, target.length, c.previousEpisodes, prompt, c.previousInteractionId)),
+          withContinuity(podcast, prior, null, (c) => generateSuggestions(podcast, sources, target.length, c.previousEpisodes, prompt, c.previousInteractionId)).then((r) => r.result),
           new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timeout 240s")), 240_000)),
         ]);
         const d = result.suggestions[0]!.episodes[0]!;

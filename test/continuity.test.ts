@@ -1,115 +1,137 @@
 import { describe, expect, it, vi } from "vitest";
-import { chainHead, withContinuity, type ContinuityDeps } from "../src/services/episodeGeneration/continuity";
+import { withContinuity, type CatchUpDeps } from "../src/services/episodeGeneration/continuity";
 import { PreviousInteractionNotFoundError } from "../src/llm/geminiClient";
-import { episodesAfter, selectPriorEpisodes } from "../src/utils/episodeHistory";
+import { buildCatchUpPrompt } from "../src/llm/prompts/episodeHistory.prompts";
+import { buildScriptGenerationPrompt } from "../src/llm/prompts/scriptGeneration.prompts";
+import { catchUpFingerprint } from "../src/utils/catchUpFingerprint";
 import type { Podcast } from "../src/schemas/podcast.schema";
 
-const podcast = (useInteractionContext?: boolean) =>
-  ({ id: "p", title: "Show", ...(useInteractionContext === undefined ? {} : { useInteractionContext }) }) as Podcast;
-
-const episode = (id: string, createdAt: number, interactionId: string | null = `interaction-${id}`) =>
-  ({ id, createdAt, transcript: `transcript ${id}`, interactionId }) as never;
+const podcast = (extra: Partial<Podcast> = {}) => ({ id: "p", title: "Show", hosts: [], ...extra }) as Podcast;
+const episode = (id: string, transcript = `transcript ${id}`, sourceIds: string[] = []) =>
+  ({ id, createdAt: 1, transcript, sourceIds, participantHostIds: [], guests: [], title: `Title ${id}` }) as never;
 const prior = (...episodes: ReturnType<typeof episode>[]) => episodes.map((e, i) => ({ number: i + 1, episode: e }));
+const deps = (overrides: Partial<CatchUpDeps> = {}) =>
+  ({ catchUp: vi.fn().mockResolvedValue("caught-up"), ...overrides }) as CatchUpDeps & {
+    catchUp: ReturnType<typeof vi.fn>;
+  };
 
-function deps(overrides: Partial<ContinuityDeps> = {}): ContinuityDeps & {
-  catchUp: ReturnType<typeof vi.fn>;
-  remember: ReturnType<typeof vi.fn>;
-} {
-  return {
-    catchUp: vi.fn().mockResolvedValue("caught-up"),
-    remember: vi.fn().mockResolvedValue(undefined),
-    ...overrides,
-  } as never;
-}
-
-describe("chainHead", () => {
-  it("is the latest earlier episode's interaction", () => {
-    expect(chainHead(prior(episode("a", 1), episode("b", 2)))).toBe("interaction-b");
-  });
-  it("is null without earlier episodes or when the latest has none", () => {
-    expect(chainHead([])).toBeNull();
-    expect(chainHead(prior(episode("a", 1), episode("b", 2, null)))).toBeNull();
+describe("catchUpFingerprint", () => {
+  it("is stable, and changes with an episode's transcript, the set of episodes or their sources", () => {
+    const base = catchUpFingerprint(prior(episode("a"), episode("b")));
+    expect(catchUpFingerprint(prior(episode("a"), episode("b")))).toBe(base);
+    expect(catchUpFingerprint(prior(episode("a"), episode("b", "rewritten")))).not.toBe(base);
+    expect(catchUpFingerprint(prior(episode("a")))).not.toBe(base);
+    expect(catchUpFingerprint(prior(episode("a"), episode("b", "transcript b", ["s"])))).not.toBe(base);
   });
 });
 
 describe("withContinuity", () => {
-  const history = prior(episode("a", 1), episode("b", 2));
+  const earlier = prior(episode("a"), episode("b"));
 
-  it("continues the head's interaction when it has one", async () => {
+  it("runs without a catch-up for a first episode", async () => {
     const d = deps();
-    const run = vi.fn().mockResolvedValue("ok");
-    await expect(withContinuity(podcast(), history, run, d)).resolves.toBe("ok");
-    expect(run).toHaveBeenCalledWith({ previousEpisodes: [], previousInteractionId: "interaction-b" });
+    const run = vi.fn().mockResolvedValue("out");
+    expect(await withContinuity(podcast(), [], null, run, d)).toEqual({ result: "out", catchUp: null });
+    expect(run).toHaveBeenCalledWith({ previousEpisodes: [] });
     expect(d.catchUp).not.toHaveBeenCalled();
   });
 
-  it("sends the transcripts in the prompt when the podcast opts out, and for a first episode", async () => {
+  it("sends the transcripts in the prompt, with no catch-up, when the podcast opted out", async () => {
     const d = deps();
-    const run = vi.fn().mockResolvedValue("ok");
-    await withContinuity(podcast(false), history, run, d);
-    expect(run).toHaveBeenLastCalledWith({ previousEpisodes: history });
-    await withContinuity(podcast(), [], run, d);
-    expect(run).toHaveBeenLastCalledWith({ previousEpisodes: [] });
+    const run = vi.fn().mockResolvedValue("out");
+    expect(await withContinuity(podcast({ useInteractionContext: false }), earlier, null, run, d)).toEqual({
+      result: "out",
+      catchUp: null,
+    });
+    expect(run).toHaveBeenCalledWith({ previousEpisodes: earlier });
     expect(d.catchUp).not.toHaveBeenCalled();
   });
 
-  it("catches the series up and saves the result when the head has no interaction", async () => {
-    const stale = prior(episode("a", 1), episode("b", 2, null));
+  it("catches up and branches from it when the episode has no catch-up yet", async () => {
     const d = deps();
-    const run = vi.fn().mockResolvedValue("ok");
-    await withContinuity(podcast(), stale, run, d);
-    expect(d.catchUp).toHaveBeenCalledWith(podcast(), stale);
-    expect(d.remember).toHaveBeenCalledWith("p", stale[1]!.episode, "caught-up");
-    expect(run).toHaveBeenCalledTimes(1);
+    const run = vi.fn().mockResolvedValue("out");
+    const { catchUp } = await withContinuity(podcast(), earlier, undefined, run, d);
+    expect(d.catchUp).toHaveBeenCalledWith(podcast(), earlier);
+    expect(run).toHaveBeenCalledWith({ previousEpisodes: [], previousInteractionId: "caught-up" });
+    expect(catchUp).toEqual({ interactionId: "caught-up", fingerprint: catchUpFingerprint(earlier) });
+  });
+
+  it("reuses the draft's catch-up while the earlier episodes are unchanged", async () => {
+    const d = deps();
+    const stored = { interactionId: "from-draft", fingerprint: catchUpFingerprint(earlier) };
+    const run = vi.fn().mockResolvedValue("out");
+    const { catchUp } = await withContinuity(podcast(), earlier, stored, run, d);
+    expect(d.catchUp).not.toHaveBeenCalled();
+    expect(run).toHaveBeenCalledWith({ previousEpisodes: [], previousInteractionId: "from-draft" });
+    expect(catchUp).toBe(stored);
+  });
+
+  it("catches up again when an earlier episode changed since the draft (or a split's first part got its transcript)", async () => {
+    const d = deps();
+    const stored = { interactionId: "from-draft", fingerprint: catchUpFingerprint(prior(episode("a"))) };
+    const run = vi.fn().mockResolvedValue("out");
+    await withContinuity(podcast(), earlier, stored, run, d);
+    expect(d.catchUp).toHaveBeenCalledTimes(1);
     expect(run).toHaveBeenCalledWith({ previousEpisodes: [], previousInteractionId: "caught-up" });
   });
 
-  it("catches up again when the head's interaction has expired", async () => {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
+  it("catches up again when the stored interaction has expired", async () => {
     const d = deps();
+    const stored = { interactionId: "gone", fingerprint: catchUpFingerprint(earlier) };
     const run = vi
       .fn()
-      .mockRejectedValueOnce(new PreviousInteractionNotFoundError("interaction-b"))
-      .mockResolvedValueOnce("ok");
-    await expect(withContinuity(podcast(), history, run, d)).resolves.toBe("ok");
-    expect(d.catchUp).toHaveBeenCalledTimes(1);
+      .mockRejectedValueOnce(new PreviousInteractionNotFoundError("gone"))
+      .mockResolvedValueOnce("out");
+    const { result } = await withContinuity(podcast(), earlier, stored, run, d);
+    expect(result).toBe("out");
     expect(run).toHaveBeenLastCalledWith({ previousEpisodes: [], previousInteractionId: "caught-up" });
   });
 
-  it("falls back to the transcripts in the prompt if the catch-up fails, and still runs if saving fails", async () => {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
+  it("sends the transcripts in the prompt if the catch-up fails, and rethrows other errors", async () => {
     const failing = deps({ catchUp: vi.fn().mockRejectedValue(new Error("down")) });
-    const run = vi.fn().mockResolvedValue("ok");
-    const stale = prior(episode("a", 1, null));
-    await withContinuity(podcast(), stale, run, failing);
-    expect(run).toHaveBeenLastCalledWith({ previousEpisodes: stale });
-
-    const unsaved = deps({ remember: vi.fn().mockRejectedValue(new Error("write failed")) });
-    await withContinuity(podcast(), stale, run, unsaved);
-    expect(run).toHaveBeenLastCalledWith({ previousEpisodes: [], previousInteractionId: "caught-up" });
-  });
-
-  it("rethrows other errors", async () => {
-    const run = vi.fn().mockRejectedValue(new Error("boom"));
-    await expect(withContinuity(podcast(), history, run, deps())).rejects.toThrow("boom");
+    const run = vi.fn().mockResolvedValue("out");
+    const { catchUp } = await withContinuity(podcast(), earlier, null, run, failing);
+    expect(run).toHaveBeenCalledWith({ previousEpisodes: earlier });
+    expect(catchUp).toBeNull();
+    await expect(
+      withContinuity(podcast(), earlier, null, vi.fn().mockRejectedValue(new Error("boom")), deps()),
+    ).rejects.toThrow("boom");
   });
 });
 
-describe("regenerating an earlier episode", () => {
-  const series = [episode("e1", 1), episode("e2", 2), episode("e3", 3), episode("e4", 4)];
-  const priorOf = (id: string, createdAt: number) =>
-    selectPriorEpisodes(series, { id, createdAt }, 15).map((e, i) => ({ number: i + 1, episode: e }));
+describe("buildCatchUpPrompt", () => {
+  const source = (id: string, title: string, contents: string) => ({ id, title, contents }) as never;
 
-  it("continues from the episode right before it and never sees later ones", () => {
-    expect(chainHead(priorOf("e2", 2))).toBe("interaction-e1");
+  it("is the transcripts alone without sources", () => {
+    const text = buildCatchUpPrompt(prior(episode("a")), podcast());
+    expect(text).toContain("with their full transcripts:\n");
+    expect(text).not.toContain("Sources");
   });
 
-  it("the first episode has no chain to continue", () => {
-    expect(chainHead(priorOf("e1", 1))).toBeNull();
+  it("adds the sources each episode was written from, showing one shared by several only once", () => {
+    const shared = source("s1", "Chapter one", "THE CHAPTER TEXT");
+    const text = buildCatchUpPrompt(
+      prior(episode("a"), episode("b")),
+      podcast(),
+      new Map([["a", [shared]], ["b", [shared, source("s2", "Notes", "SECOND TEXT")]]]),
+    );
+    expect(text).toContain("and the sources each was written from");
+    expect(text.split("THE CHAPTER TEXT")).toHaveLength(2);
+    expect(text).toContain("(Same source as shown above.)");
+    expect(text).toContain("SECOND TEXT");
   });
+});
 
-  it("forgets exactly the interactions of the episodes after it", () => {
-    expect(episodesAfter(series, { id: "e2", createdAt: 2 }).map((e) => e.id)).toEqual(["e3", "e4"]);
-    expect(episodesAfter(series, { id: "e4", createdAt: 4 })).toEqual([]);
+describe("the earlier-scripts production note", () => {
+  const cast = { speakers: [{ name: "Ann Lee", persona: "p", isHost: true }, { name: "Bo Kim", persona: "q", isHost: true }] } as never;
+  const ctx = (extra: Partial<Podcast>, previousEpisodes: never[] = []) =>
+    ({ podcast: podcast(extra), episode: { title: "T", topics: "x", productionNotes: "Keep it short." }, sources: [], previousEpisodes }) as never;
+  const target = { min: 100, max: 200 } as never;
+
+  it("is added whenever the writer sees earlier episodes, branched or in the prompt, and not for a first episode", () => {
+    const branched = buildScriptGenerationPrompt(cast, ctx({}), target, true);
+    expect(branched).toContain("Production notes: Keep it short.\nThe earlier episodes' scripts were written before the current formatting rules");
+    expect(buildScriptGenerationPrompt(cast, ctx({}, prior(episode("a")) as never[]), target, false)).toContain("formatting rules");
+    expect(buildScriptGenerationPrompt(cast, ctx({}), target, false)).not.toContain("formatting rules");
   });
 });

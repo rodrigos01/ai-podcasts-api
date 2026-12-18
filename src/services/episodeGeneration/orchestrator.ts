@@ -3,7 +3,6 @@ import { LENGTH_RANGES } from "../../constants/lengthRanges";
 import { GENERATION_HEARTBEAT_INTERVAL_MS } from "../../constants/generationLease";
 import {
   acquireGenerationLease,
-  clearInteractionIdsAfter,
   getEpisode,
   getPriorEpisodes,
   heartbeatGenerationLease,
@@ -22,7 +21,7 @@ import type { Source } from "../../schemas/source.schema";
 import { dependencyAction, isGenerationSuperseded, needsGenerationRestart } from "../../utils/generationLease";
 import { generateEpisodeScript } from "./scriptGeneration.service";
 import { writeContinuityNotes } from "./continuityNotes.service";
-import { usesInteractionContext, usesSharedCatchUp, withContinuity, withSharedCatchUp } from "./continuity";
+import { usesInteractionContext, withContinuity } from "./continuity";
 import { needsContinuityNotes } from "../../utils/continuityNotes";
 import { MAX_HISTORY_EPISODES } from "../../constants/episodeHistory";
 import { selectCast } from "./speakerSelection";
@@ -84,16 +83,12 @@ export async function runEpisodeGeneration(podcastId: string, episodeId: string)
       status: "generating",
       transcript: null,
       ttsChunks: null,
-      interactionId: null,
       generatedAudioSeconds: 0,
       audioComplete: false,
       audioDurationSeconds: null,
       progress: null,
       error: null,
     });
-    // The episodes after this one hold the version being thrown away in their
-    // interactions; they rebuild from the transcripts when next needed.
-    await clearInteractionIdsAfter(podcastId, { id: episodeId, createdAt: episode.createdAt });
     await deleteEpisodeAudio(podcastId, episodeId).catch((err) => {
       console.error(
         `Failed to clear cached audio for episode ${podcastId}/${episodeId} before (re)generating:`,
@@ -118,9 +113,9 @@ export async function runEpisodeGeneration(podcastId: string, episodeId: string)
     // per-turn, two-independent-agent conversation loop. Nothing is written
     // until the whole script comes back, so a run lost mid-call is simply
     // started over (see ensureGenerationRunning).
-    // Continuity: by default the call continues the interaction of the episode
-    // right before this one (continuity.ts), which already holds the series so
-    // far; a missing or expired chain is rebuilt with one catch-up call. A
+    // Continuity: by default the call branches from a catch-up interaction that
+    // holds the earlier episodes and their sources (continuity.ts), the one the
+    // draft was written from when it is still current, else a fresh one. A
     // podcast that opted out (`useInteractionContext: false`) never sends the
     // earlier episodes: it gets its episode's continuity notes, written by the
     // draft call (see episodeWizard.prompts.ts), and an episode with no notes
@@ -134,13 +129,12 @@ export async function runEpisodeGeneration(podcastId: string, episodeId: string)
             { id: episode.id, createdAt: episode.createdAt },
             MAX_HISTORY_EPISODES,
           );
-          const write = ({ previousEpisodes, previousInteractionId }: { previousEpisodes: typeof priorEpisodes; previousInteractionId?: string }) =>
-            generateEpisodeScript(cast, { podcast, episode, sources, previousEpisodes }, wordTarget, previousInteractionId);
-          // sharedCatchUp: branch from the catch-up the draft was written from if it is still current, else
-          // catch up again; the script's own interaction is not kept (scriptGeneration.service.ts).
-          return usesSharedCatchUp(podcast)
-            ? (await withSharedCatchUp(podcast, priorEpisodes, episode.catchUp, write)).result
-            : withContinuity(podcast, priorEpisodes, write);
+          // Branch from the catch-up the draft was written from if it is still current, else catch up again.
+          return (
+            await withContinuity(podcast, priorEpisodes, episode.catchUp, ({ previousEpisodes, previousInteractionId }) =>
+              generateEpisodeScript(cast, { podcast, episode, sources, previousEpisodes }, wordTarget, previousInteractionId),
+            )
+          ).result;
         })()
       : ensureContinuityNotes(podcastId, podcast, episode, sources, wordTarget, patch).then(async (withNotes) => {
           await patch({ progress: { stage: "conversation", currentWordCount: 0, targetWordRange: wordTarget } });
@@ -176,7 +170,6 @@ export async function runEpisodeGeneration(podcastId: string, episodeId: string)
     await patch({
       transcript: script.transcript,
       ttsChunks,
-      interactionId: script.interactionId,
       status: "ready",
       progress: { stage: "done", currentWordCount: script.wordCount, targetWordRange: wordTarget },
       error: null,

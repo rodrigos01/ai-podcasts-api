@@ -20,7 +20,6 @@ async function main() {
     topics: from.topics,
     transcript: from.transcript,
     ttsChunks: from.ttsChunks,
-    interactionId: from.interactionId ?? null,
     guests: from.guests,
     status: "ready",
     progress: from.progress,
