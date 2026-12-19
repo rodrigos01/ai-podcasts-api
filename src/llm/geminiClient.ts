@@ -4,7 +4,7 @@ import { z } from "zod";
 import { serviceAccount } from "../config/firebase";
 import { env } from "../config/env";
 
-const TEXT_MODEL = "gemini-4-hydrogen";
+const TEXT_MODEL = "gemini-helium";
 
 let clientPromise: Promise<GoogleGenAIClient> | null = null;
 
@@ -102,8 +102,6 @@ interface InteractionChainOptions {
   previousInteractionId?: string;
   /** Keep the interaction server-side so a later call can chain from it. Implied by previousInteractionId. */
   store?: boolean;
-  /** Overrides TEXT_MODEL for this call (A/B tests of a model, via `Podcast.textModel`). */
-  model?: string;
 }
 
 interface GenerateTextOptions<T> extends InteractionChainOptions {
@@ -168,31 +166,6 @@ async function withRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
 }
 
 /**
- * Opt-in (`LOG_TEXT_USAGE=1`): one JSON line per text call with its token usage, for model A/B tests.
- * Thought tokens are reported separately by the API from the visible output.
- */
-function logUsage(
-  model: string,
-  options: { thinkingLevel?: string; previousInteractionId?: string },
-  interaction: { usage?: unknown },
-): void {
-  if (!process.env.LOG_TEXT_USAGE) return;
-  const u = (interaction.usage ?? {}) as Record<string, number | undefined>;
-  console.log(
-    `[usage] ${JSON.stringify({
-      model,
-      thinkingLevel: options.thinkingLevel ?? null,
-      chained: options.previousInteractionId !== undefined,
-      input: u.total_input_tokens ?? null,
-      cached: u.total_cached_tokens ?? null,
-      output: u.total_output_tokens ?? null,
-      thought: u.total_thought_tokens ?? null,
-      total: u.total_tokens ?? null,
-    })}`,
-  );
-}
-
-/**
  * Reads the text out of a finished interaction. A non-"completed" status
  * (e.g. "incomplete" when the output hit its token limit) is an error, not
  * a result: for plain text especially, a truncated transcript would
@@ -221,7 +194,7 @@ export async function generateTextWithId<T>(
 
   const interaction = await withRetry(() =>
     client.interactions.create({
-      model: options.model ?? TEXT_MODEL,
+      model: TEXT_MODEL,
       input: options.prompt,
       system_instruction: options.systemInstruction,
       response_format: responseSchema,
@@ -231,7 +204,6 @@ export async function generateTextWithId<T>(
     throw asChainError(err, options);
   });
 
-  logUsage(options.model ?? TEXT_MODEL, options, interaction);
   const text = readOutputText(interaction);
 
   let parsed: unknown;
@@ -276,7 +248,7 @@ export async function generatePlainTextWithId(
 
   const interaction = await withRetry(() =>
     client.interactions.create({
-      model: options.model ?? TEXT_MODEL,
+      model: TEXT_MODEL,
       input: options.prompt,
       system_instruction: options.systemInstruction,
       ...chainParams(options),
@@ -286,6 +258,5 @@ export async function generatePlainTextWithId(
     throw asChainError(err, options);
   });
 
-  logUsage(options.model ?? TEXT_MODEL, options, interaction);
   return { text: readOutputText(interaction), interactionId: interaction.id };
 }

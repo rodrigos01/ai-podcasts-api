@@ -18,8 +18,6 @@ export const podcastCreateSchema = z.object({
   // call that holds the earlier episodes (the default). Only `false` opts out,
   // onto continuity notes (utils/interactionContext.ts).
   useInteractionContext: z.boolean().optional(),
-  // Text model override for this podcast's calls (A/B tests); unset = the app's TEXT_MODEL.
-  textModel: z.string().min(1).optional(),
 });
 
 // POST /podcasts also takes the wizard's voice-design session id, which lets
@@ -45,7 +43,6 @@ export const podcastUpdateSchema = z.object({
   extraInstructions: z.string().optional(),
   languageCode: languageCodeSchema,
   useInteractionContext: z.boolean().optional(),
-  textModel: z.string().min(1).optional(),
 });
 
 export const podcastSchema = podcastCreateSchema.extend({

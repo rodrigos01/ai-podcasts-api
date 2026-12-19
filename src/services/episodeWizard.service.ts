@@ -43,7 +43,6 @@ export async function generateSuggestions(
     systemInstruction: episodeWizardSystemInstruction(podcast, length, previousEpisodes, previousInteractionId !== undefined),
     prompt: buildEpisodeDraftPrompt(sources, prompt),
     schema: draftSchemaFor(podcast),
-    ...(podcast.textModel ? { model: podcast.textModel } : {}),
     ...(previousInteractionId ? { previousInteractionId } : {}),
   });
 }
@@ -62,7 +61,6 @@ export async function reviseSuggestions(
     systemInstruction: episodeWizardSystemInstruction(podcast, length, previousEpisodes, previousInteractionId !== undefined),
     prompt: buildEpisodeRevisePrompt(suggestions, targetSuggestionIndex, targetEpisodeIndex, instruction),
     schema: draftSchemaFor(podcast),
-    ...(podcast.textModel ? { model: podcast.textModel } : {}),
     ...(previousInteractionId ? { previousInteractionId } : {}),
   });
 }
