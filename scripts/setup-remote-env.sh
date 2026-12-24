@@ -15,55 +15,25 @@ if [ "$REMOTE_MODE" != "true" ]; then
   exit 0
 fi
 
+# Always anchor REPO_ROOT to this script's own location (<repo-root>/scripts/setup-remote-env.sh)
+# so .env lands in the actual repo root regardless of cwd or CLAUDE_PROJECT_DIR.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="${CLAUDE_PROJECT_DIR:-$(cd "${SCRIPT_DIR}/.." && pwd)}"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-# ---------------------------------------------------------------------------
-# 1. System tools: ffmpeg (PCM -> ADTS AAC encoding in src/utils/aac.ts)
-# ---------------------------------------------------------------------------
-if ! command -v ffmpeg >/dev/null 2>&1; then
-  if command -v sudo >/dev/null 2>&1; then
-    sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq
-    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg
-  elif [ "$(id -u)" -eq 0 ]; then
-    DEBIAN_FRONTEND=noninteractive apt-get update -qq
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg
+generate_hex_secret() {
+  if command -v openssl >/dev/null 2>&1; then
+    openssl rand -hex 32
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import secrets; print(secrets.token_hex(32))'
+  elif command -v node >/dev/null 2>&1; then
+    node -e 'console.log(require("node:crypto").randomBytes(32).toString("hex"))'
   else
-    echo "ffmpeg not installed and cannot run apt-get without root/sudo; skipping" >&2
+    od -An -tx1 -N32 /dev/urandom | tr -d ' \n'
   fi
-fi
+}
 
 # ---------------------------------------------------------------------------
-# 2. Claude Code only: install gcloud CLI if missing
-#    (Antigravity preinstalls gcloud and manages it separately.)
-# ---------------------------------------------------------------------------
-if [ "${CLAUDE_CODE_REMOTE:-}" = "true" ] \
-  && ! command -v gcloud >/dev/null 2>&1 \
-  && [ ! -x /opt/google-cloud-sdk/bin/gcloud ]; then
-  GCLOUD_TARBALL="$(mktemp -u)/google-cloud-cli.tar.gz"
-  mkdir -p "$(dirname "$GCLOUD_TARBALL")"
-  if curl -fsSL -o "$GCLOUD_TARBALL" "https://storage.googleapis.com/cloud-sdk-release/google-cloud-cli-linux-x86_64.tar.gz"; then
-    tar -xzf "$GCLOUD_TARBALL" -C /opt
-    rm -rf "$(dirname "$GCLOUD_TARBALL")"
-    ln -sf /opt/google-cloud-sdk/bin/gcloud /usr/local/bin/gcloud
-    ln -sf /opt/google-cloud-sdk/bin/gsutil /usr/local/bin/gsutil
-  else
-    echo "Could not download gcloud CLI (storage.googleapis.com unreachable?); skipping" >&2
-  fi
-fi
-
-# ---------------------------------------------------------------------------
-# 3. Node dependencies (skip if node_modules already matches package-lock.json)
-# ---------------------------------------------------------------------------
-if [ -f "${REPO_ROOT}/package-lock.json" ]; then
-  if [ ! -f "${REPO_ROOT}/node_modules/.package-lock.json" ] \
-    || [ "${REPO_ROOT}/package-lock.json" -nt "${REPO_ROOT}/node_modules/.package-lock.json" ]; then
-    (cd "${REPO_ROOT}" && npm ci)
-  fi
-fi
-
-# ---------------------------------------------------------------------------
-# 4. GCP service account credentials
+# 1. GCP service account credentials (runs first: fast, zero-network)
 #    Priority:
 #      a) Uploaded JSON file in /home/antigravity/upload/ (Antigravity resource)
 #      b) Base64-encoded JSON in GOOGLE_APPLICATION_CREDENTIALS_BASE64
@@ -107,9 +77,9 @@ if [ "$CRED_READY" != "true" ] && [ -n "${GOOGLE_APPLICATION_CREDENTIALS_BASE64:
   mkdir -p "$CRED_DIR"
   chmod 700 "$CRED_DIR"
   # -d works on GNU coreutils, -D on macOS/BSD base64
-  printf '%s' "$GOOGLE_APPLICATION_CREDENTIALS_BASE64" \
+  printf '%s' "$GOOGLE_APPLICATION_CREDENTIALS_BASE64" | tr -d '\r\n ' \
     | base64 --decode > "$CRED_FILE" 2>/dev/null \
-    || printf '%s' "$GOOGLE_APPLICATION_CREDENTIALS_BASE64" | base64 -D > "$CRED_FILE"
+    || printf '%s' "$GOOGLE_APPLICATION_CREDENTIALS_BASE64" | tr -d '\r\n ' | base64 -D > "$CRED_FILE"
   chmod 600 "$CRED_FILE"
 
   if ! grep -q '"type"[[:space:]]*:[[:space:]]*"service_account"' "$CRED_FILE"; then
@@ -125,11 +95,12 @@ if [ "$CRED_READY" != "true" ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# 5. Write gitignored .env at repo root (idempotent; preserves existing values)
+# 2. Write gitignored .env at repo root (runs before any network installs so
+#    proxy/apt/npm hiccups can never prevent .env from being created)
 # ---------------------------------------------------------------------------
 ENV_FILE="${REPO_ROOT}/.env"
 if [ ! -f "$ENV_FILE" ]; then
-  audio_secret="${AUDIO_URL_SECRET:-$(node -e 'console.log(require("node:crypto").randomBytes(32).toString("hex"))')}"
+  audio_secret="${AUDIO_URL_SECRET:-$(generate_hex_secret)}"
   {
     echo "PORT=${PORT:-3000}"
     echo "FIREBASE_PROJECT_ID=${FIREBASE_PROJECT_ID:-ai-audio-book}"
@@ -144,9 +115,10 @@ if [ ! -f "$ENV_FILE" ]; then
 elif [ "$CRED_READY" = "true" ] && ! grep -q '^FIREBASE_SERVICE_ACCOUNT_PATH=' "$ENV_FILE"; then
   echo "FIREBASE_SERVICE_ACCOUNT_PATH=${CRED_FILE}" >> "$ENV_FILE"
 fi
+echo "ENV_FILE=${ENV_FILE}"
 
 # ---------------------------------------------------------------------------
-# 6. Export GOOGLE_APPLICATION_CREDENTIALS for ADC consumers
+# 3. Export GOOGLE_APPLICATION_CREDENTIALS for ADC consumers
 # ---------------------------------------------------------------------------
 if [ "$CRED_READY" = "true" ]; then
   # Claude Code session env file
@@ -163,12 +135,61 @@ if [ "$CRED_READY" = "true" ]; then
   fi
 
   echo "GOOGLE_APPLICATION_CREDENTIALS=${CRED_FILE}"
+fi
 
-  # Claude Code only: activate service account in gcloud (Antigravity uses its
-  # own Google Cloud plugin auth and prohibits `gcloud auth activate-service-account`).
-  if [ "${CLAUDE_CODE_REMOTE:-}" = "true" ] \
+# ---------------------------------------------------------------------------
+# 4. System tools: ffmpeg (PCM -> ADTS AAC encoding in src/utils/aac.ts)
+#    Non-fatal if apt repos are blocked by a sandbox egress proxy.
+# ---------------------------------------------------------------------------
+if ! command -v ffmpeg >/dev/null 2>&1; then
+  if command -v sudo >/dev/null 2>&1; then
+    (sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq \
+      && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg) \
+      || echo "Could not install ffmpeg via apt-get; skipping" >&2
+  elif [ "$(id -u)" -eq 0 ]; then
+    (DEBIAN_FRONTEND=noninteractive apt-get update -qq \
+      && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg) \
+      || echo "Could not install ffmpeg via apt-get; skipping" >&2
+  else
+    echo "ffmpeg not installed and cannot run apt-get without root/sudo; skipping" >&2
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# 5. Claude Code only: install gcloud CLI if missing and activate service account
+#    (Antigravity preinstalls gcloud and manages auth via its Google Cloud plugin.)
+# ---------------------------------------------------------------------------
+if [ "${CLAUDE_CODE_REMOTE:-}" = "true" ]; then
+  if ! command -v gcloud >/dev/null 2>&1 && [ ! -x /opt/google-cloud-sdk/bin/gcloud ]; then
+    GCLOUD_TARBALL="$(mktemp -u)/google-cloud-cli.tar.gz"
+    mkdir -p "$(dirname "$GCLOUD_TARBALL")"
+    if curl -fsSL -o "$GCLOUD_TARBALL" "https://storage.googleapis.com/cloud-sdk-release/google-cloud-cli-linux-x86_64.tar.gz"; then
+      tar -xzf "$GCLOUD_TARBALL" -C /opt
+      rm -rf "$(dirname "$GCLOUD_TARBALL")"
+      ln -sf /opt/google-cloud-sdk/bin/gcloud /usr/local/bin/gcloud
+      ln -sf /opt/google-cloud-sdk/bin/gsutil /usr/local/bin/gsutil
+    else
+      echo "Could not download gcloud CLI (storage.googleapis.com unreachable?); skipping" >&2
+    fi
+  fi
+
+  if [ "$CRED_READY" = "true" ] \
     && (command -v gcloud >/dev/null 2>&1 || [ -x /opt/google-cloud-sdk/bin/gcloud ]); then
     env -u CLOUDSDK_AUTH_ACCESS_TOKEN gcloud config set project "${FIREBASE_PROJECT_ID:-ai-audio-book}" >/dev/null 2>&1 || true
     env -u CLOUDSDK_AUTH_ACCESS_TOKEN gcloud auth activate-service-account --key-file="$CRED_FILE" >/dev/null 2>&1 || true
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# 6. Node dependencies (skip if node_modules already matches package-lock.json)
+# ---------------------------------------------------------------------------
+if [ -f "${REPO_ROOT}/package-lock.json" ] && command -v npm >/dev/null 2>&1; then
+  if [ ! -f "${REPO_ROOT}/node_modules/.package-lock.json" ] \
+    || [ "${REPO_ROOT}/package-lock.json" -nt "${REPO_ROOT}/node_modules/.package-lock.json" ]; then
+    if [ "${CLAUDE_CODE_REMOTE:-}" = "true" ]; then
+      (cd "${REPO_ROOT}" && npm ci) || echo "npm ci failed; skipping" >&2
+    else
+      (cd "${REPO_ROOT}" && npm ci)
+    fi
   fi
 fi
