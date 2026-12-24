@@ -4,4 +4,6 @@ dist
 .git
 .github
 .claude
+.agents
 ai-audio-book-*.json
+service-account.json
