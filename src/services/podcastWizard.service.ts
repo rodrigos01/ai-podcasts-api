@@ -20,6 +20,8 @@ export async function generateOptions(
     systemInstruction: podcastWizardSystemInstruction,
     prompt: buildOptionsPrompt(prompt, sourceMaterial),
     schema: podcastOptionsResponseSchema,
+    label: "podcast-wizard.options",
+    disableCacheWrites: true,
   });
   return result.options;
 }
@@ -36,6 +38,8 @@ export async function reviseOptions(
       systemInstruction: podcastWizardSystemInstruction,
       prompt: buildReviseSinglePrompt(options[targetIndex], instruction),
       schema: singleOptionResponseSchema,
+      label: "podcast-wizard.revise-single",
+      disableCacheWrites: true,
     });
     const updated = [...options];
     updated[targetIndex] = result.option;
@@ -46,6 +50,8 @@ export async function reviseOptions(
     systemInstruction: podcastWizardSystemInstruction,
     prompt: buildReviseAllPrompt(options, instruction),
     schema: podcastOptionsResponseSchema,
+    label: "podcast-wizard.revise-all",
+    disableCacheWrites: true,
   });
   return result.options;
 }

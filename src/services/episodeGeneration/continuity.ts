@@ -6,6 +6,7 @@ import { catchUpFingerprint } from "../../utils/catchUpFingerprint";
 import type { Podcast } from "../../schemas/podcast.schema";
 import type { PriorEpisode } from "../../utils/episodeHistory";
 import { usesInteractionContext } from "../../utils/interactionContext";
+import { sortSources } from "../../utils/sourceOrder";
 
 export { usesInteractionContext };
 
@@ -34,12 +35,15 @@ export interface CatchUpDeps {
 const CATCH_UP_SYSTEM_INSTRUCTION = (title: string) =>
   `You keep the record of the podcast "${title}". You are given its earlier episodes so that later requests can build on them. Acknowledge them and nothing more.`;
 
-/** The sources each earlier episode was written from, in the episode's own order. */
+/** The sources each earlier episode was written from, sorted deterministically for cache stability. */
 export async function loadPriorSources(podcastId: string, prior: PriorEpisode[]): Promise<SourcesByEpisode> {
   const ids = [...new Set(prior.flatMap(({ episode }) => episode.sourceIds))];
   const loaded = new Map((await Promise.all(ids.map((id) => getSource(podcastId, id)))).filter((s) => s !== null).map((s) => [s.id, s]));
   return new Map(
-    prior.map(({ episode }) => [episode.id, episode.sourceIds.map((id) => loaded.get(id)).filter((s) => s !== undefined)]),
+    prior.map(({ episode }) => [
+      episode.id,
+      sortSources(episode.sourceIds.map((id) => loaded.get(id)).filter((s) => s !== undefined)),
+    ]),
   );
 }
 
@@ -50,6 +54,7 @@ export const defaultCatchUpDeps: CatchUpDeps = {
       prompt: buildCatchUpPrompt(prior, podcast, await loadPriorSources(podcast.id, prior)),
       store: true,
       thinkingLevel: "low",
+      label: "catch-up",
     });
     return interactionId;
   },

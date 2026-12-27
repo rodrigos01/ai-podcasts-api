@@ -131,9 +131,17 @@ export async function runEpisodeGeneration(podcastId: string, episodeId: string)
           );
           // Branch from the catch-up the draft was written from if it is still current, else catch up again.
           return (
-            await withContinuity(podcast, priorEpisodes, episode.catchUp, ({ previousEpisodes, previousInteractionId }) =>
-              generateEpisodeScript(cast, { podcast, episode, sources, previousEpisodes }, wordTarget, previousInteractionId),
-            )
+            await withContinuity(podcast, priorEpisodes, episode.catchUp, ({ previousEpisodes, previousInteractionId }) => {
+              const priorSourceIds = previousInteractionId
+                ? new Set(priorEpisodes.flatMap(({ episode: prior }) => prior.sourceIds))
+                : undefined;
+              return generateEpisodeScript(
+                cast,
+                { podcast, episode, sources, previousEpisodes, priorSourceIds },
+                wordTarget,
+                previousInteractionId,
+              );
+            })
           ).result;
         })()
       : ensureContinuityNotes(podcastId, podcast, episode, sources, wordTarget, patch).then(async (withNotes) => {

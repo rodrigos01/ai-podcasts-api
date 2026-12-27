@@ -38,12 +38,16 @@ export async function generateSuggestions(
   prompt?: string,
   // Continue the series' stored interaction instead of sending the transcripts (the default; see continuity.ts).
   previousInteractionId?: string,
+  priorSourceIds?: ReadonlySet<string>,
 ): Promise<EpisodeWizardSuggestionsResponse> {
+  const alreadyShownSourceIds =
+    previousInteractionId !== undefined && usesInteractionContext(podcast) ? priorSourceIds : undefined;
   return generateText({
     systemInstruction: episodeWizardSystemInstruction(podcast, length, previousEpisodes, previousInteractionId !== undefined),
-    prompt: buildEpisodeDraftPrompt(sources, prompt),
+    prompt: buildEpisodeDraftPrompt(sources, prompt, alreadyShownSourceIds),
     schema: draftSchemaFor(podcast),
     ...(previousInteractionId ? { previousInteractionId } : {}),
+    label: "episode-wizard.draft",
   });
 }
 
@@ -62,5 +66,6 @@ export async function reviseSuggestions(
     prompt: buildEpisodeRevisePrompt(suggestions, targetSuggestionIndex, targetEpisodeIndex, instruction),
     schema: draftSchemaFor(podcast),
     ...(previousInteractionId ? { previousInteractionId } : {}),
+    label: "episode-wizard.revise",
   });
 }

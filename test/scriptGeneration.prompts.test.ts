@@ -133,7 +133,10 @@ describe("script prompts", () => {
 
   it("has no history section for a show's first episode", () => {
     const { prompt } = render("Giles Thorne", false);
-    expect(prompt.startsWith("Write the script")).toBe(true);
+    expect(prompt.startsWith("Sources:")).toBe(true);
+    expect(prompt).toContain("Write the script");
+    expect(prompt).not.toContain("continuity");
+    expect(prompt).not.toContain("Previous episodes");
     expect(prompt).toContain('exactly "Penny" and "Giles"');
   });
 });
@@ -156,6 +159,82 @@ describe("script prompt history", () => {
     const prompt = buildScriptGenerationPrompt(cast, { podcast, episode: ep, sources: [] }, target);
     expect(prompt).not.toContain("continuity");
     expect(prompt).not.toContain("Continuity notes");
+  });
+});
+
+describe("script prompt sources", () => {
+  const source = (id: string, title: string, contents: string, createdAt: number) => ({
+    id,
+    title,
+    contents,
+    sourceType: "text" as const,
+    createdAt,
+  });
+
+  it("places Sources before the variable draft fields and speaker labels", () => {
+    const ep = episode("Giles Thorne", { productionNotes: "Keep it brisk." });
+    const cast = selectCast(podcast.hosts, ep.guests);
+    const prompt = buildScriptGenerationPrompt(
+      cast,
+      { podcast, episode: ep, sources: [source("s1", "Doc One", "BODY ONE", 10)] },
+      target,
+    );
+    const sourcesIdx = prompt.indexOf("Sources:");
+    expect(sourcesIdx).toBeGreaterThanOrEqual(0);
+    expect(sourcesIdx).toBeLessThan(prompt.indexOf("Title:"));
+    expect(sourcesIdx).toBeLessThan(prompt.indexOf("Topics:"));
+    expect(sourcesIdx).toBeLessThan(prompt.indexOf("Production notes:"));
+    expect(sourcesIdx).toBeLessThan(prompt.indexOf("The speaker labels"));
+    expect(prompt).toContain("based on the sources above");
+  });
+
+  it("sorts sources deterministically by (createdAt, id) regardless of input order", () => {
+    const ep = episode("Giles Thorne");
+    const cast = selectCast(podcast.hosts, ep.guests);
+    const a = source("a", "First", "FIRST", 10);
+    const b = source("b", "Second", "SECOND", 10);
+    const c = source("c", "Third", "THIRD", 20);
+    const p1 = buildScriptGenerationPrompt(cast, { podcast, episode: ep, sources: [c, b, a] }, target);
+    const p2 = buildScriptGenerationPrompt(cast, { podcast, episode: ep, sources: [a, c, b] }, target);
+    expect(p1).toBe(p2);
+    expect(p1.indexOf("### First")).toBeLessThan(p1.indexOf("### Second"));
+    expect(p1.indexOf("### Second")).toBeLessThan(p1.indexOf("### Third"));
+  });
+
+  it("deduplicates sources already emitted in chained catch-up history", () => {
+    const ep = episode("Giles Thorne");
+    const cast = selectCast(podcast.hosts, ep.guests);
+    const shared = source("s1", "Shared Doc", "SHARED FULL TEXT", 10);
+    const fresh = source("s2", "Fresh Doc", "FRESH FULL TEXT", 20);
+    const prompt = buildScriptGenerationPrompt(
+      cast,
+      { podcast, episode: ep, sources: [shared, fresh], priorSourceIds: new Set(["s1"]) },
+      target,
+      true,
+    );
+    expect(prompt).toContain("### Shared Doc\n(Same source as already shown in the earlier episodes' history.)");
+    expect(prompt).not.toContain("SHARED FULL TEXT");
+    expect(prompt).toContain("### Fresh Doc\nFRESH FULL TEXT");
+  });
+
+  it("keeps full source text when not chained or when interaction context is disabled", () => {
+    const ep = episode("Giles Thorne");
+    const cast = selectCast(podcast.hosts, ep.guests);
+    const shared = source("s1", "Shared Doc", "SHARED FULL TEXT", 10);
+    const unchained = buildScriptGenerationPrompt(
+      cast,
+      { podcast, episode: ep, sources: [shared], priorSourceIds: new Set(["s1"]) },
+      target,
+      false,
+    );
+    expect(unchained).toContain("SHARED FULL TEXT");
+    const optedOut = buildScriptGenerationPrompt(
+      cast,
+      { podcast: { ...podcast, useInteractionContext: false }, episode: ep, sources: [shared], priorSourceIds: new Set(["s1"]) },
+      target,
+      true,
+    );
+    expect(optedOut).toContain("SHARED FULL TEXT");
   });
 });
 

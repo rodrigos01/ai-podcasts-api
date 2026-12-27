@@ -5,6 +5,7 @@ import type { Source } from "../../schemas/source.schema";
 import { LENGTH_RANGES, type EpisodeLength } from "../../constants/lengthRanges";
 import type { EpisodeSuggestion } from "../../schemas/wizard.schema";
 import { buildChainedHistoryNote, buildEpisodeHistoryBlock, extraInstructionsSection } from "./episodeHistory.prompts";
+import { sortSources } from "../../utils/sourceOrder";
 
 // Built from LENGTH_RANGES (the same source of truth episode confirmation
 // itself validates against) so the model reasons about concrete word
@@ -155,14 +156,30 @@ one half of a two-part episode (e.g. what the other part covers) so the eventual
 coherent pair, not two unrelated episodes.${notesSection}`;
 }
 
-export function sourceBlock(sources: Source[]): string {
+export function sourceBlock(sources: Source[], alreadyShownIds?: ReadonlySet<string>): string {
   if (sources.length === 0) return "(no source material provided)";
-  return sources.map((s) => `### ${s.title}\n${s.contents}`).join("\n\n");
+  const shownInCurrentBlock = new Set<string>();
+  return sortSources(sources)
+    .map((s) => {
+      if (s.id && alreadyShownIds?.has(s.id)) {
+        return `### ${s.title}\n(Same source as already shown in the earlier episodes' history.)`;
+      }
+      if (s.id && shownInCurrentBlock.has(s.id)) {
+        return `### ${s.title}\n(Same source as shown above.)`;
+      }
+      if (s.id) shownInCurrentBlock.add(s.id);
+      return `### ${s.title}\n${s.contents}`;
+    })
+    .join("\n\n");
 }
 
-export function buildEpisodeDraftPrompt(sources: Source[], prompt?: string): string {
+export function buildEpisodeDraftPrompt(
+  sources: Source[],
+  prompt?: string,
+  alreadyShownSourceIds?: ReadonlySet<string>,
+): string {
   const promptBlock = prompt ? `\n\nUser's prompt for this episode: "${prompt}"` : "";
-  return `Pre-production source material for this episode:\n\n${sourceBlock(sources)}${promptBlock}
+  return `Pre-production source material for this episode:\n\n${sourceBlock(sources, alreadyShownSourceIds)}${promptBlock}
 
 Draft your suggestion(s) for this episode request — see the rules above for when a suggestion should be a \
 single episode vs. a split, and when a second alternative suggestion is worth including. For every draft, \
