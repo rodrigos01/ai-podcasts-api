@@ -1,4 +1,4 @@
-import { generatePlainTextWithId, PreviousInteractionNotFoundError } from "../../llm/geminiClient";
+import { generatePlainText } from "../../llm/geminiClient";
 import {
   buildScriptGenerationPrompt,
   buildScriptSystemInstruction,
@@ -171,19 +171,16 @@ async function generateOnce(
   cast: Cast,
   ctx: ScriptGenerationContext,
   wordTarget: WordTarget,
-  previousInteractionId?: string,
 ): Promise<EpisodeScript> {
   const [a, b] = cast.speakers;
   const labelA = speakerLabel(a.name, b.name);
   const labelB = speakerLabel(b.name, a.name);
 
-  // Only a call that branches from a catch-up is stored (the API requires it); its own interaction is never reused.
-  const { text: raw } = await generatePlainTextWithId({
+  const raw = await generatePlainText({
     systemInstruction: buildScriptSystemInstruction(ctx),
-    prompt: buildScriptGenerationPrompt(cast, ctx, wordTarget, previousInteractionId !== undefined),
+    prompt: buildScriptGenerationPrompt(cast, ctx, wordTarget),
     thinkingLevel: "high",
-    store: previousInteractionId !== undefined,
-    ...(previousInteractionId ? { previousInteractionId } : {}),
+    store: false,
     label: "script",
   });
 
@@ -226,14 +223,12 @@ export async function generateEpisodeScript(
   cast: Cast,
   ctx: ScriptGenerationContext,
   wordTarget: WordTarget,
-  previousInteractionId?: string,
 ): Promise<EpisodeScript> {
   let lastError: unknown;
   for (let attempt = 1; attempt <= MAX_GENERATION_ATTEMPTS; attempt++) {
     try {
-      return await generateOnce(cast, ctx, wordTarget, previousInteractionId);
+      return await generateOnce(cast, ctx, wordTarget);
     } catch (err) {
-      if (err instanceof PreviousInteractionNotFoundError) throw err;
       lastError = err;
       console.warn(
         `Script attempt ${attempt}/${MAX_GENERATION_ATTEMPTS} for "${ctx.episode.title}" failed: ${err instanceof Error ? err.message : err}`,

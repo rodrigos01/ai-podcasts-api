@@ -21,9 +21,10 @@ import type { Source } from "../../schemas/source.schema";
 import { dependencyAction, isGenerationSuperseded, needsGenerationRestart } from "../../utils/generationLease";
 import { generateEpisodeScript } from "./scriptGeneration.service";
 import { writeContinuityNotes } from "./continuityNotes.service";
-import { usesInteractionContext, withContinuity } from "./continuity";
+import { writeArchivistBrief } from "./archivist.service";
+import { usesArchivist } from "../../utils/interactionContext";
 import { needsContinuityNotes } from "../../utils/continuityNotes";
-import { MAX_HISTORY_EPISODES } from "../../constants/episodeHistory";
+import { MAX_ARCHIVIST_HISTORY_EPISODES, MAX_HISTORY_EPISODES } from "../../constants/episodeHistory";
 import { selectCast } from "./speakerSelection";
 import { otherSplitParts, resolveGuestVoice, resolveHostVoice } from "./voiceResolution.service";
 import { chunkTranscript } from "./chunker";
@@ -113,36 +114,34 @@ export async function runEpisodeGeneration(podcastId: string, episodeId: string)
     // per-turn, two-independent-agent conversation loop. Nothing is written
     // until the whole script comes back, so a run lost mid-call is simply
     // started over (see ensureGenerationRunning).
-    // Continuity: by default the call branches from a catch-up interaction that
-    // holds the earlier episodes and their sources (continuity.ts), the one the
-    // draft was written from when it is still current, else a fresh one. A
+    // Continuity: by default (usesArchivist), a stateless Archivist call reads
+    // up to MAX_ARCHIVIST_HISTORY_EPISODES prior episodes and their sources to
+    // write a compact Continuity Brief for the clean-context script writer. A
     // podcast that opted out (`useInteractionContext: false`) never sends the
-    // earlier episodes: it gets its episode's continuity notes, written by the
-    // draft call (see episodeWizard.prompts.ts), and an episode with no notes
-    // (or a later part of a split, drafted before the part before it existed)
-    // first gets them written by the notes-only call.
-    const scriptPromise = usesInteractionContext(podcast)
+    // earlier episodes to the writer: it uses legacy continuity notes, written
+    // by the draft call (see episodeWizard.prompts.ts) or filled in by the
+    // notes-only call when missing (or for a later part of a split).
+    const scriptPromise = usesArchivist(podcast)
       ? (async () => {
-          await patch({ progress: { stage: "conversation", currentWordCount: 0, targetWordRange: wordTarget } });
           const priorEpisodes = await getPriorEpisodes(
             podcastId,
             { id: episode.id, createdAt: episode.createdAt },
-            MAX_HISTORY_EPISODES,
+            MAX_ARCHIVIST_HISTORY_EPISODES,
           );
-          // Branch from the catch-up the draft was written from if it is still current, else catch up again.
-          return (
-            await withContinuity(podcast, priorEpisodes, episode.catchUp, ({ previousEpisodes, previousInteractionId }) => {
-              const priorSourceIds = previousInteractionId
-                ? new Set(priorEpisodes.flatMap(({ episode: prior }) => prior.sourceIds))
-                : undefined;
-              return generateEpisodeScript(
-                cast,
-                { podcast, episode, sources, previousEpisodes, priorSourceIds },
-                wordTarget,
-                previousInteractionId,
+          let archivistBrief: string | undefined;
+          if (priorEpisodes.length > 0) {
+            await patch({ progress: { stage: "continuity", currentWordCount: 0, targetWordRange: wordTarget } });
+            try {
+              archivistBrief = await writeArchivistBrief(podcast, episode, sources, priorEpisodes);
+            } catch (err) {
+              console.warn(
+                `Writing archivist continuity brief for ${podcastId}/${episode.id} failed; generating without a brief.`,
+                err,
               );
-            })
-          ).result;
+            }
+          }
+          await patch({ progress: { stage: "conversation", currentWordCount: 0, targetWordRange: wordTarget } });
+          return generateEpisodeScript(cast, { podcast, episode, sources, archivistBrief }, wordTarget);
         })()
       : ensureContinuityNotes(podcastId, podcast, episode, sources, wordTarget, patch).then(async (withNotes) => {
           await patch({ progress: { stage: "conversation", currentWordCount: 0, targetWordRange: wordTarget } });

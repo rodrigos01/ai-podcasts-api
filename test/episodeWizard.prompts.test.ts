@@ -19,28 +19,34 @@ const prior = [
 ];
 
 describe("episode wizard system instruction", () => {
-  it("pastes the transcripts", () => {
-    const text = episodeWizardSystemInstruction(podcast, "medium", prior);
-    expect(text).toContain("OLD-TRANSCRIPT");
+  it("uses the Archivist continuity brief by default and never pastes raw transcripts or asks for notes", () => {
+    const text = episodeWizardSystemInstruction(podcast, "medium", prior, "## Already covered\n- Ep 1 covered Rome.");
+    expect(text).toContain("Continuity brief from earlier episodes");
+    expect(text).toContain("Ep 1 covered Rome.");
     expect(text).toContain("keep this history in mind");
+    expect(text).not.toContain("OLD-TRANSCRIPT");
+    expect(text).not.toContain('"continuityNotes"');
   });
 
-  it("asks for continuity notes only from a podcast that opted out of interaction context, and not for a first episode", () => {
+  it("has no history section by default when there is no Archivist brief", () => {
+    const text = episodeWizardSystemInstruction(podcast, "medium", prior);
+    expect(text).not.toContain("history");
+    expect(text).not.toContain("OLD-TRANSCRIPT");
+    expect(text).not.toContain('"continuityNotes"');
+  });
+
+  it("pastes transcripts and asks for continuity notes only when useInteractionContext is false with prior episodes", () => {
     const optedOut = { ...podcast, useInteractionContext: false } as Podcast;
-    expect(episodeWizardSystemInstruction(optedOut, "medium", prior)).toContain('"continuityNotes"');
-    expect(episodeWizardSystemInstruction(optedOut, "medium", [])).not.toContain('"continuityNotes"');
-    expect(episodeWizardSystemInstruction(podcast, "medium", prior)).not.toContain('"continuityNotes"');
-  });
+    const withPrior = episodeWizardSystemInstruction(optedOut, "medium", prior);
+    expect(withPrior).toContain("OLD-TRANSCRIPT");
+    expect(withPrior).toContain('"continuityNotes"');
+    expect(withPrior).toContain("Context and continuity notes");
+    expect(withPrior).toContain("- Context:");
+    expect(withPrior).toContain("- Continuation:");
 
-  it("asks for context as well as continuation points in the notes", () => {
-    const system = episodeWizardSystemInstruction({ ...podcast, useInteractionContext: false } as Podcast, "medium", prior);
-    expect(system).toContain("Context and continuity notes");
-    expect(system).toContain("- Context:");
-    expect(system).toContain("- Continuation:");
-  });
-
-  it("has no history section for a first episode", () => {
-    expect(episodeWizardSystemInstruction(podcast, "medium", [])).not.toContain("history");
+    const firstEp = episodeWizardSystemInstruction(optedOut, "medium", []);
+    expect(firstEp).not.toContain('"continuityNotes"');
+    expect(firstEp).not.toContain("history");
   });
 });
 
@@ -62,14 +68,5 @@ describe("buildEpisodeDraftPrompt sources", () => {
     expect(p1).toBe(p2);
     expect(p1.indexOf("### First")).toBeLessThan(p1.indexOf("### Second"));
     expect(p1.indexOf("### Second")).toBeLessThan(p1.indexOf("### Third"));
-  });
-
-  it("deduplicates sources already shown in earlier episodes' history", () => {
-    const shared = source("s1", "Shared Doc", "SHARED TEXT", 1);
-    const fresh = source("s2", "Fresh Doc", "FRESH TEXT", 2);
-    const prompt = buildEpisodeDraftPrompt([shared, fresh], undefined, new Set(["s1"]));
-    expect(prompt).toContain("### Shared Doc\n(Same source as already shown in the earlier episodes' history.)");
-    expect(prompt).not.toContain("SHARED TEXT");
-    expect(prompt).toContain("### Fresh Doc\nFRESH TEXT");
   });
 });

@@ -1,15 +1,15 @@
 /**
  * Runs the episode wizard's draft call N times in parallel for episode E of an arm (history = its earlier
  * transcripts, drafted the way the arm does) and counts how many come back usable, to measure the draft call's
- * failure rate (gemini-4-hydrogen returns placeholders, leaked reasoning, empty fields or hangs now and then).
- * Nothing is written.
+ * failure rate (placeholders, leaked reasoning, empty fields or hangs). Nothing is written.
  *
  *   npx tsx .../draft-reliability.ts <armPodcastId> <notesPodcastId> <episodeNumber> <samples>
  */
 import { firestore } from "../../../../src/config/firebase";
 import { getSource } from "../../../../src/data/source.repository";
 import { generateSuggestions } from "../../../../src/services/episodeWizard.service";
-import { withContinuity } from "../../../../src/services/episodeGeneration/continuity";
+import { writeWizardDraftArchivistBrief } from "../../../../src/services/episodeGeneration/archivist.service";
+import { usesArchivist } from "../../../../src/utils/interactionContext";
 import type { Podcast } from "../../../../src/schemas/podcast.schema";
 import type { PriorEpisode } from "../../../../src/utils/episodeHistory";
 import { baseTitle, inSeriesOrder, isDegenerateDraft } from "./lib";
@@ -25,13 +25,19 @@ async function main() {
   const prior: PriorEpisode[] = episodes.slice(0, n - 1).map((episode, i) => ({ number: i + 1, episode })).filter((p) => p.episode.transcript);
   const sources = (await Promise.all(target.sourceIds.map((id) => getSource(armId, id)))).filter((s) => s !== null);
   const prompt = (await inSeriesOrder(notesId))[n - 1]?.productionNotes;
-  const needsNotes = !podcast.useInteractionContext && prior.length > 0;
+  const isArchivist = usesArchivist(podcast);
+  const needsNotes = !isArchivist && prior.length > 0;
+  const archivistBrief =
+    isArchivist && prior.length > 0
+      ? await writeWizardDraftArchivistBrief(podcast, sources, target.length, prior, prompt)
+      : undefined;
+  const draftPrior = isArchivist ? [] : prior;
   const outcomes = await Promise.all(
     Array.from({ length: Number(samplesArg) }, async () => {
       const t0 = Date.now();
       try {
         const result = await Promise.race([
-          withContinuity(podcast, prior, null, (c) => generateSuggestions(podcast, sources, target.length, c.previousEpisodes, prompt, c.previousInteractionId)).then((r) => r.result),
+          generateSuggestions(podcast, sources, target.length, draftPrior, prompt, archivistBrief),
           new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timeout 240s")), 240_000)),
         ]);
         const d = result.suggestions[0]!.episodes[0]!;

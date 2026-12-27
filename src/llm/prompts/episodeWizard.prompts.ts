@@ -1,10 +1,11 @@
 import type { PriorEpisode } from "../../utils/episodeHistory";
-import { usesInteractionContext } from "../../utils/interactionContext";
+import { usesArchivist } from "../../utils/interactionContext";
 import type { Podcast } from "../../schemas/podcast.schema";
 import type { Source } from "../../schemas/source.schema";
 import { LENGTH_RANGES, type EpisodeLength } from "../../constants/lengthRanges";
 import type { EpisodeSuggestion } from "../../schemas/wizard.schema";
-import { buildChainedHistoryNote, buildEpisodeHistoryBlock, extraInstructionsSection } from "./episodeHistory.prompts";
+import { buildWizardArchivistBriefBlock } from "./archivist.prompts";
+import { buildEpisodeHistoryBlock, extraInstructionsSection } from "./episodeHistory.prompts";
 import { sortSources } from "../../utils/sourceOrder";
 
 // Built from LENGTH_RANGES (the same source of truth episode confirmation
@@ -74,20 +75,22 @@ export function episodeWizardSystemInstruction(
   podcast: Podcast,
   length: EpisodeLength,
   previousEpisodes: PriorEpisode[],
-  // The call continues the series' stored interaction: the earlier episodes are in the conversation,
-  // not in `previousEpisodes` (see continuity.ts).
-  chained = false,
+  // Tailored continuity brief from the cached Archivist call (default path).
+  archivistBrief?: string,
 ): string {
   const targetRange = LENGTH_RANGES[length];
-  const history = chained ? buildChainedHistoryNote() : buildEpisodeHistoryBlock(previousEpisodes, podcast);
+  const isArchivist = usesArchivist(podcast);
+  const history = isArchivist
+    ? buildWizardArchivistBriefBlock(archivistBrief)
+    : buildEpisodeHistoryBlock(previousEpisodes, podcast);
   const historySection = history
     ? `\n\n${history}\n\nWhen drafting, keep this history in mind: build on it rather than repeating it, and \
 build on it in the topics where a callback or follow-up would help (a guest appearing again is fine \
 when it fits, but don't reuse a past guest just because they existed).`
     : "";
 
-  // Only a podcast that opted out of interaction context gets notes written by its drafts.
-  const notesSection = previousEpisodes.length > 0 && !usesInteractionContext(podcast) ? CONTINUITY_NOTES_SECTION : "";
+  // Only a podcast that opted out onto legacy continuity notes gets notes written by its drafts.
+  const notesSection = previousEpisodes.length > 0 && !isArchivist ? CONTINUITY_NOTES_SECTION : "";
 
   return `You are the producer for the podcast "${podcast.title}".
 
@@ -176,10 +179,9 @@ export function sourceBlock(sources: Source[], alreadyShownIds?: ReadonlySet<str
 export function buildEpisodeDraftPrompt(
   sources: Source[],
   prompt?: string,
-  alreadyShownSourceIds?: ReadonlySet<string>,
 ): string {
   const promptBlock = prompt ? `\n\nUser's prompt for this episode: "${prompt}"` : "";
-  return `Pre-production source material for this episode:\n\n${sourceBlock(sources, alreadyShownSourceIds)}${promptBlock}
+  return `Pre-production source material for this episode:\n\n${sourceBlock(sources)}${promptBlock}
 
 Draft your suggestion(s) for this episode request — see the rules above for when a suggestion should be a \
 single episode vs. a split, and when a second alternative suggestion is worth including. For every draft, \

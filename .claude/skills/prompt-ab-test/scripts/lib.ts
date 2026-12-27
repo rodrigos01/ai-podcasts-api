@@ -11,8 +11,9 @@
  * one function in src/ that both call.
  */
 import { createHash, randomUUID } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { FieldValue } from "firebase-admin/firestore";
-import { MAX_HISTORY_EPISODES } from "../../../../src/constants/episodeHistory";
+import { MAX_ARCHIVIST_HISTORY_EPISODES, MAX_HISTORY_EPISODES } from "../../../../src/constants/episodeHistory";
 import { GENERATION_HEARTBEAT_INTERVAL_MS } from "../../../../src/constants/generationLease";
 import { LENGTH_RANGES } from "../../../../src/constants/lengthRanges";
 import {
@@ -28,13 +29,15 @@ import { firestore } from "../../../../src/config/firebase";
 import { getPodcast } from "../../../../src/data/podcast.repository";
 import { getSource } from "../../../../src/data/source.repository";
 import type { Episode } from "../../../../src/schemas/episode.schema";
-import type { Podcast } from "../../../../src/schemas/podcast.schema";
-import type { Source } from "../../../../src/schemas/source.schema";
 import { NO_VOICE } from "../../../../src/utils/voiceDecision";
 import { chunkTranscript } from "../../../../src/services/episodeGeneration/chunker";
 import { generateEpisodeScript, type EpisodeScript } from "../../../../src/services/episodeGeneration/scriptGeneration.service";
 import { generateSuggestions } from "../../../../src/services/episodeWizard.service";
-import { usesInteractionContext, withContinuity, type CatchUp } from "../../../../src/services/episodeGeneration/continuity";
+import {
+  writeArchivistBrief,
+  writeWizardDraftArchivistBrief,
+} from "../../../../src/services/episodeGeneration/archivist.service";
+import { usesArchivist } from "../../../../src/utils/interactionContext";
 import { selectCast } from "../../../../src/services/episodeGeneration/speakerSelection";
 
 export const log = (label: string, msg: string) => console.log(`[${new Date().toISOString()}] ${label}: ${msg}`);
@@ -96,13 +99,30 @@ export async function generate(label: string, podcastId: string, episodeId: stri
     const sources = (await Promise.all(episode.sourceIds.map((id) => getSource(podcastId, id)))).filter((s) => s !== null);
     const wordTarget = LENGTH_RANGES[episode.length];
     const t0 = Date.now();
-    const prior = await getPriorEpisodes(podcast.id, { id: episode.id, createdAt: episode.createdAt }, MAX_HISTORY_EPISODES);
-    const script = (
-      await withContinuity(podcast, prior, episode.catchUp, (c) => {
-        log(label, c.previousInteractionId ? `start (branching from catch-up ${c.previousInteractionId}${episode.catchUp?.interactionId === c.previousInteractionId ? ", the draft's" : ""})` : usesInteractionContext(podcast) ? `start (${c.previousEpisodes.length} prior transcripts in the prompt)` : `start (${episode.continuityNotes ? `${episode.continuityNotes.length} chars of continuity notes` : "no continuity notes"})`);
-        return generateEpisodeScript(cast, { podcast, episode, sources, previousEpisodes: c.previousEpisodes }, wordTarget, c.previousInteractionId);
-      })
-    ).result;
+    let script: EpisodeScript;
+    if (usesArchivist(podcast)) {
+      const prior = await getPriorEpisodes(
+        podcast.id,
+        { id: episode.id, createdAt: episode.createdAt },
+        MAX_ARCHIVIST_HISTORY_EPISODES,
+      );
+      const tBrief = Date.now();
+      const archivistBrief = await writeArchivistBrief(podcast, episode, sources, prior);
+      const briefWords = archivistBrief ? archivistBrief.split(/\s+/).length : 0;
+      log(
+        label,
+        `archivist brief: ${archivistBrief ? `${archivistBrief.length} chars (${briefWords} words)` : "none"} from ${prior.length} prior eps in ${Math.round((Date.now() - tBrief) / 1000)}s`,
+      );
+      if (process.env.ARCHIVIST_BRIEF_DIR) {
+        mkdirSync(process.env.ARCHIVIST_BRIEF_DIR, { recursive: true });
+        writeFileSync(`${process.env.ARCHIVIST_BRIEF_DIR}/${label}.md`, `${archivistBrief ?? "NONE"}\n`);
+      }
+      log(label, `start (clean writer with ${archivistBrief ? `${briefWords}-word archivist brief` : "no brief"})`);
+      script = await generateEpisodeScript(cast, { podcast, episode, sources, archivistBrief }, wordTarget);
+    } else {
+      log(label, `start (${episode.continuityNotes ? `${episode.continuityNotes.length} chars of continuity notes` : "no continuity notes"})`);
+      script = await generateEpisodeScript(cast, { podcast, episode, sources }, wordTarget);
+    }
     await patch(ready(script));
     log(label, `done: ${script.wordCount} words (target ${wordTarget.min}-${wordTarget.max}) in ${Math.round((Date.now() - t0) / 1000)}s`);
     return script;
@@ -116,7 +136,7 @@ export async function generate(label: string, podcastId: string, episodeId: stri
 }
 
 /**
- * gemini-4-hydrogen sometimes returns a draft that passes the schema but is unusable: placeholders ("..."), its own
+ * Some models occasionally return a draft that passes the schema but is unusable: placeholders ("..."), its own
  * reasoning leaked into a field ("wait", "let's fix", "let me check"), or an arm on continuity notes with earlier
  * episodes coming back with no notes.
  */
@@ -151,10 +171,12 @@ export async function redraftEpisode(armIds: string[], index: number, prompt: st
   for (const armId of armIds) {
     const episode = (await inSeriesOrder(armId))[index]!;
     if (episode.transcript) continue; // already generated: leave its draft alone
-    const prior = await getPriorEpisodes(armId, { id: episode.id, createdAt: episode.createdAt }, MAX_HISTORY_EPISODES);
+    const stored = (await getPodcast(armId))!;
+    const window = usesArchivist(stored) ? MAX_ARCHIVIST_HISTORY_EPISODES : MAX_HISTORY_EPISODES;
+    const prior = await getPriorEpisodes(armId, { id: episode.id, createdAt: episode.createdAt }, window);
     // Arms with different extra instructions must draft separately: the drafter reads them.
-    const extra = (await getPodcast(armId))?.extraInstructions ?? "";
-    const mode = usesInteractionContext((await getPodcast(armId))!) ? "catch-up" : "notes";
+    const extra = stored.extraInstructions ?? "";
+    const mode = usesArchivist(stored) ? "archivist" : "notes";
     const key = createHash("sha1").update(mode + extra + (process.env.UNIQUE_DRAFTS ? armId : "") + prior.map((p) => p.episode.transcript).join("\n---\n")).digest("hex");
     groups.set(key, [...(groups.get(key) ?? []), { armId, label: await armLabel(armId) }]);
   }
@@ -164,31 +186,33 @@ export async function redraftEpisode(armIds: string[], index: number, prompt: st
     const podcast = { ...stored, title: baseTitle(stored.title) };
     const episode = (await inSeriesOrder(lead.armId))[index]!;
     const sources = (await Promise.all(episode.sourceIds.map((id) => getSource(lead.armId, id)))).filter((s) => s !== null);
-    const previousEpisodes = await getPriorEpisodes(lead.armId, { id: episode.id, createdAt: episode.createdAt }, MAX_HISTORY_EPISODES);
-    // gemini-4-hydrogen sometimes returns a draft the schema rejects (empty predictedChanges); the app has no
-    // retry for that, so the harness retries the draft call a couple of times and logs each failure.
+    const isArchivist = usesArchivist(podcast);
+    const previousEpisodes = await getPriorEpisodes(
+      lead.armId,
+      { id: episode.id, createdAt: episode.createdAt },
+      isArchivist ? MAX_ARCHIVIST_HISTORY_EPISODES : MAX_HISTORY_EPISODES,
+    );
+    const archivistBrief =
+      isArchivist && previousEpisodes.length > 0
+        ? await writeWizardDraftArchivistBrief(podcast, sources, episode.length, previousEpisodes, prompt)
+        : undefined;
+    // Retry drafts that fail schema validation, time out, or come back degenerate.
     let result: Awaited<ReturnType<typeof generateSuggestions>> | undefined;
-    // The catch-up the draft branched from, saved on the episode for the script to branch from too
-    // (what the wizard response and the confirm request will carry in the app). Kept across attempts so a retried
-    // draft does not catch up again.
-    let draftCatchUp: CatchUp | null = null;
     for (let attempt = 1; attempt <= 3 && !result; attempt++) {
       try {
-        // A draft call has been seen to hang for 10+ minutes (the app has no timeout on it either), so give up
-        // after 3 minutes and let the retry loop try again.
-        const draftWith = (c: { previousEpisodes: typeof previousEpisodes; previousInteractionId?: string }) =>
-          generateSuggestions(podcast, sources, episode.length, c.previousEpisodes, prompt, c.previousInteractionId);
         const candidate = await Promise.race([
-          withContinuity(podcast, previousEpisodes, draftCatchUp, draftWith).then((r) => {
-            draftCatchUp = r.catchUp;
-            return r.result;
-          }),
+          generateSuggestions(
+            podcast,
+            sources,
+            episode.length,
+            isArchivist ? [] : previousEpisodes,
+            prompt,
+            archivistBrief,
+          ),
           new Promise<never>((_, reject) => setTimeout(() => reject(new Error("draft call timed out after 180s")), 180_000)),
         ]);
-        // The model has also returned drafts that pass the schema but are placeholders ("...") or leak its
-        // own reasoning into the title; treat those as failed attempts too.
         const d = candidate.suggestions[0]!.episodes[0]!;
-        const bad = isDegenerateDraft(d, !usesInteractionContext(podcast) && previousEpisodes.length > 0);
+        const bad = isDegenerateDraft(d, !isArchivist && previousEpisodes.length > 0);
         if (bad) throw new Error(`degenerate draft (title ${d.title.length} chars, topics ${d.topics.length}, notes ${d.continuityNotes?.length ?? "none"})`);
         result = candidate;
       } catch (err) {
@@ -215,7 +239,6 @@ export async function redraftEpisode(armIds: string[], index: number, prompt: st
           topics: draft.topics,
           productionNotes: draft.productionNotes ?? FieldValue.delete(),
           continuityNotes: draft.continuityNotes ?? FieldValue.delete(),
-          catchUp: draftCatchUp ?? FieldValue.delete(),
           guests: draft.guests.map((g) => ({ ...g, id: randomUUID(), ...NO_VOICE })),
           updatedAt: Date.now(),
         });
