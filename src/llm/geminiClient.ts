@@ -102,6 +102,15 @@ interface InteractionChainOptions {
   previousInteractionId?: string;
   /** Keep the interaction server-side so a later call can chain from it. Implied by previousInteractionId. */
   store?: boolean;
+  /** Short call-site identifier emitted in usage/cache logs. Defaults to "unknown". */
+  label?: string;
+  /**
+   * Opt out of new cache writes for this turn (`cache_control: { mode: "off" }`)
+   * so one-off calls pay 1.0x base input instead of the 1.25x cache-write rate
+   * starting Jan 12, 2027 while still allowing cache reads. Input-only and not
+   * inherited across `previous_interaction_id` turns.
+   */
+  disableCacheWrites?: boolean;
 }
 
 interface GenerateTextOptions<T> extends InteractionChainOptions {
@@ -122,12 +131,46 @@ function isNotFoundError(err: unknown): boolean {
   return err instanceof Error && "status" in err && (err as ApiError).status === 404;
 }
 
-/** The chaining fields of an `interactions.create` request. */
-function chainParams(options: InteractionChainOptions) {
+/** The chaining and cache-control fields of an `interactions.create` request. */
+export function buildInteractionRequestParams(options: InteractionChainOptions): {
+  store: boolean;
+  previous_interaction_id?: string;
+  cache_control?: { mode: "off" };
+} {
   return {
     store: options.previousInteractionId ? true : (options.store ?? false),
     ...(options.previousInteractionId ? { previous_interaction_id: options.previousInteractionId } : {}),
+    ...(options.disableCacheWrites ? { cache_control: { mode: "off" as const } } : {}),
   };
+}
+
+export interface InteractionUsageSummary {
+  total_input_tokens?: number;
+  total_cached_tokens?: number;
+  total_output_tokens?: number;
+  total_thought_tokens?: number;
+}
+
+/** Formats token usage and implicit-cache hit rate for structured log grepability. */
+export function formatUsageLog(params: {
+  label: string;
+  model: string;
+  chained: boolean;
+  disableCacheWrites: boolean;
+  durationMs: number;
+  usage?: InteractionUsageSummary;
+}): string {
+  const { label, model, chained, disableCacheWrites, durationMs, usage } = params;
+  const cacheWrites = disableCacheWrites ? "off" : "default";
+  if (!usage) {
+    return `[gemini] label=${label} model=${model} chained=${chained} cacheWrites=${cacheWrites} usage=unavailable ms=${durationMs}`;
+  }
+  const input = usage.total_input_tokens ?? 0;
+  const cached = usage.total_cached_tokens ?? 0;
+  const output = usage.total_output_tokens ?? 0;
+  const thought = usage.total_thought_tokens ?? 0;
+  const hitPct = input > 0 ? `${((cached / input) * 100).toFixed(1)}%` : "n/a";
+  return `[gemini] label=${label} model=${model} chained=${chained} cacheWrites=${cacheWrites} in=${input} cached=${cached} (${hitPct}) out=${output} thought=${thought} ms=${durationMs}`;
 }
 
 /** Turns the API's 404 for a chained call into the typed error callers fall back on. */
@@ -192,17 +235,29 @@ export async function generateTextWithId<T>(
   const responseSchema = toGeminiSchema(options.schema) as Record<string, unknown>;
   const client = await getClient();
 
+  const startedAt = Date.now();
   const interaction = await withRetry(() =>
     client.interactions.create({
       model: TEXT_MODEL,
       input: options.prompt,
       system_instruction: options.systemInstruction,
       response_format: responseSchema,
-      ...chainParams(options),
+      ...buildInteractionRequestParams(options),
     }),
   ).catch((err) => {
     throw asChainError(err, options);
   });
+
+  console.log(
+    formatUsageLog({
+      label: options.label ?? "unknown",
+      model: TEXT_MODEL,
+      chained: options.previousInteractionId !== undefined,
+      disableCacheWrites: Boolean(options.disableCacheWrites),
+      durationMs: Date.now() - startedAt,
+      usage: interaction.usage,
+    }),
+  );
 
   const text = readOutputText(interaction);
 
@@ -246,17 +301,29 @@ export async function generatePlainTextWithId(
 ): Promise<{ text: string; interactionId: string }> {
   const client = await getClient();
 
+  const startedAt = Date.now();
   const interaction = await withRetry(() =>
     client.interactions.create({
       model: TEXT_MODEL,
       input: options.prompt,
       system_instruction: options.systemInstruction,
-      ...chainParams(options),
+      ...buildInteractionRequestParams(options),
       ...(options.thinkingLevel ? { generation_config: { thinking_level: options.thinkingLevel } } : {}),
     }),
   ).catch((err) => {
     throw asChainError(err, options);
   });
+
+  console.log(
+    formatUsageLog({
+      label: options.label ?? "unknown",
+      model: TEXT_MODEL,
+      chained: options.previousInteractionId !== undefined,
+      disableCacheWrites: Boolean(options.disableCacheWrites),
+      durationMs: Date.now() - startedAt,
+      usage: interaction.usage,
+    }),
+  );
 
   return { text: readOutputText(interaction), interactionId: interaction.id };
 }

@@ -51,16 +51,20 @@ export async function wizardOptions(req: Request, res: Response) {
   ).filter((s): s is NonNullable<typeof s> => s !== null);
 
   const priorEpisodes = await getPriorEpisodes(podcastId, undefined, MAX_HISTORY_EPISODES);
-  const { result } = await withContinuity(podcast, priorEpisodes, null, ({ previousEpisodes, previousInteractionId }) =>
-    episodeWizardService.generateSuggestions(
+  const { result } = await withContinuity(podcast, priorEpisodes, null, ({ previousEpisodes, previousInteractionId }) => {
+    const priorSourceIds = previousInteractionId
+      ? new Set(priorEpisodes.flatMap(({ episode: prior }) => prior.sourceIds))
+      : undefined;
+    return episodeWizardService.generateSuggestions(
       podcast,
       sources,
       input.length,
       previousEpisodes,
       input.prompt,
       previousInteractionId,
-    ),
-  );
+      priorSourceIds,
+    );
+  });
   // Voice-design session for this wizard run — see voiceDesign.service.ts.
   res.json({
     sessionId: randomUUID(),

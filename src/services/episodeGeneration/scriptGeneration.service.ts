@@ -184,6 +184,7 @@ async function generateOnce(
     thinkingLevel: "high",
     store: previousInteractionId !== undefined,
     ...(previousInteractionId ? { previousInteractionId } : {}),
+    label: "script",
   });
 
   const turns = parseScriptTurns(raw);

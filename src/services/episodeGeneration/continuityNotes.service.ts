@@ -23,6 +23,8 @@ export async function writeContinuityNotes(
     systemInstruction: continuityNotesSystemInstruction(podcast, previousEpisodes),
     prompt: continuityNotesPrompt(episode, sources),
     schema: continuityNotesResponseSchema,
+    label: "continuity-notes",
+    disableCacheWrites: true,
   });
   return continuityNotes.trim() || undefined;
 }

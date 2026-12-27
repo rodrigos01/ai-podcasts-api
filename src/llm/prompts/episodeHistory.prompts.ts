@@ -1,6 +1,7 @@
 import type { PriorEpisode } from "../../utils/episodeHistory";
 import type { Podcast } from "../../schemas/podcast.schema";
 import type { Source } from "../../schemas/source.schema";
+import { sortSources } from "../../utils/sourceOrder";
 
 function castNames(podcast: Podcast, { episode }: PriorEpisode): string {
   const hostNames = podcast.hosts
@@ -26,15 +27,17 @@ function formatTranscripts(previousEpisodes: PriorEpisode[], podcast: Podcast, s
       const cast = castNames(podcast, prior);
       const header = `### Episode ${prior.number}: ${prior.episode.title}${cast ? ` (with ${cast})` : ""}`;
       const transcript = `${header}\n${prior.episode.transcript}`;
-      const used = sources?.get(prior.episode.id) ?? [];
+      const used = sortSources(sources?.get(prior.episode.id) ?? []);
       if (used.length === 0) return transcript;
       // A source several episodes were written from (the parts of a split) is shown once, at its first use.
       const blocks = used.map((s) =>
-        shown.has(s.id)
+        s.id && shown.has(s.id)
           ? `#### ${s.title}\n(Same source as shown above.)`
           : `#### ${s.title}\n${s.contents}`,
       );
-      for (const s of used) shown.add(s.id);
+      for (const s of used) {
+        if (s.id) shown.add(s.id);
+      }
       return `${transcript}\n\nSources Episode ${prior.number} was written from:\n${blocks.join("\n\n")}`;
     })
     .join("\n\n");

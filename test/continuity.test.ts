@@ -120,6 +120,17 @@ describe("buildCatchUpPrompt", () => {
     expect(text).toContain("(Same source as shown above.)");
     expect(text).toContain("SECOND TEXT");
   });
+
+  it("sorts an episode's sources deterministically by (createdAt, id) regardless of input order", () => {
+    const s1 = { id: "a", title: "First", contents: "ONE", createdAt: 1 } as never;
+    const s2 = { id: "b", title: "Second", contents: "TWO", createdAt: 1 } as never;
+    const s3 = { id: "c", title: "Third", contents: "THREE", createdAt: 2 } as never;
+    const t1 = buildCatchUpPrompt(prior(episode("a")), podcast(), new Map([["a", [s3, s2, s1]]]));
+    const t2 = buildCatchUpPrompt(prior(episode("a")), podcast(), new Map([["a", [s1, s3, s2]]]));
+    expect(t1).toBe(t2);
+    expect(t1.indexOf("#### First")).toBeLessThan(t1.indexOf("#### Second"));
+    expect(t1.indexOf("#### Second")).toBeLessThan(t1.indexOf("#### Third"));
+  });
 });
 
 describe("the earlier-scripts production note", () => {

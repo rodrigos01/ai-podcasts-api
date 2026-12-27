@@ -10,6 +10,7 @@ import {
   extraInstructionsSection,
 } from "./episodeHistory.prompts";
 import { speakerLabel, type Cast, type Speaker } from "../../services/episodeGeneration/speakerSelection";
+import { sortSources } from "../../utils/sourceOrder";
 
 export interface ScriptGenerationContext {
   podcast: Podcast;
@@ -17,6 +18,8 @@ export interface ScriptGenerationContext {
   sources: Source[];
   /** Earlier transcripts, for a podcast on interaction context whose chain could not be built. */
   previousEpisodes?: PriorEpisode[];
+  /** Source IDs already emitted in the chained catch-up history so split episodes don't resend full text. */
+  priorSourceIds?: ReadonlySet<string>;
 }
 
 export interface WordTarget {
@@ -24,9 +27,21 @@ export interface WordTarget {
   max: number;
 }
 
-export function sourceBlock(sources: Source[]): string {
+export function sourceBlock(sources: Source[], alreadyShownIds?: ReadonlySet<string>): string {
   if (sources.length === 0) return "(no source material was provided for this episode)";
-  return sources.map((s) => `### ${s.title}\n${s.contents}`).join("\n\n");
+  const shownInCurrentBlock = new Set<string>();
+  return sortSources(sources)
+    .map((s) => {
+      if (s.id && alreadyShownIds?.has(s.id)) {
+        return `### ${s.title}\n(Same source as already shown in the earlier episodes' history.)`;
+      }
+      if (s.id && shownInCurrentBlock.has(s.id)) {
+        return `### ${s.title}\n(Same source as shown above.)`;
+      }
+      if (s.id) shownInCurrentBlock.add(s.id);
+      return `### ${s.title}\n${s.contents}`;
+    })
+    .join("\n\n");
 }
 
 // Rough conversational speech rate, used only to tell the writer what episode
@@ -236,13 +251,16 @@ host personas, so prioritize the details in the system instructions above past e
 `
     : "";
 
-  return `${historySection}Write the script for an episode based on the sources below, following this draft:
+  const alreadyShownSourceIds =
+    usesInteractionContext(ctx.podcast) && chained ? ctx.priorSourceIds : undefined;
+
+  return `${historySection}Sources:
+${sourceBlock(ctx.sources, alreadyShownSourceIds)}
+
+Write the script for an episode based on the sources above, following this draft:
 ${draft}${guestBlock}
 
 The speaker labels for this episode are exactly "${speakerLabel(a.name, b.name)}" and "${speakerLabel(b.name, a.name)}".
 
-The script *must* have between ${wordTarget.min}-${wordTarget.max} words (for a ~${minutes}m episode).
-
-Sources:
-${sourceBlock(ctx.sources)}`;
+The script *must* have between ${wordTarget.min}-${wordTarget.max} words (for a ~${minutes}m episode).`;
 }
