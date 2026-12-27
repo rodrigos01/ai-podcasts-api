@@ -18,9 +18,14 @@ const episode = (guest: string, extra: Partial<Episode> = {}): Episode => ({
 const target = { min: 100, max: 200 };
 
 function render(guest: string, withHistory: boolean) {
-  const ep = episode(guest, withHistory ? { continuityNotes: "Episode 1: Penny promised a rematch." } : {});
+  const ep = episode(guest);
   const cast = selectCast(podcast.hosts, ep.guests);
-  const ctx = { podcast, episode: ep, sources: [] };
+  const ctx = {
+    podcast,
+    episode: ep,
+    sources: [],
+    ...(withHistory ? { archivistBrief: "## Relevant continuity & character facts\n- Episode 1: Penny promised a rematch." } : {}),
+  };
   return { system: buildScriptSystemInstruction(ctx), prompt: buildScriptGenerationPrompt(cast, ctx, target) };
 }
 
@@ -124,9 +129,9 @@ describe("script prompts", () => {
     expect(section).not.toMatch(/regularly|sentence|longer|runs past|long turn/i);
   });
 
-  it("puts the continuity notes and the episode's speaker labels in the prompt, notes first", () => {
+  it("puts the Archivist continuity brief and the episode's speaker labels in the prompt, brief first", () => {
     const { prompt } = render("Giles Thorne", true);
-    expect(prompt.startsWith("Context and continuity notes from the earlier episodes")).toBe(true);
+    expect(prompt.startsWith("Continuity brief from earlier episodes")).toBe(true);
     expect(prompt).toContain("prioritize the details in the system instructions");
     expect(prompt).toContain('exactly "Penny" and "Giles"');
   });
@@ -142,10 +147,11 @@ describe("script prompts", () => {
 });
 
 describe("script prompt history", () => {
-  it("gives the writer the episode's continuity notes, never the earlier episodes", () => {
+  it("gives an opted-out writer the episode's continuity notes, never the earlier episodes", () => {
+    const optedOut = { ...podcast, useInteractionContext: false } as Podcast;
     const ep = episode("Sayri Huamán", { continuityNotes: "Episode 1: Penny promised a rematch." });
     const cast = selectCast(podcast.hosts, ep.guests);
-    const prompt = buildScriptGenerationPrompt(cast, { podcast, episode: ep, sources: [] }, target);
+    const prompt = buildScriptGenerationPrompt(cast, { podcast: optedOut, episode: ep, sources: [] }, target);
     expect(prompt).toContain("Context and continuity notes from the earlier episodes");
     expect(prompt).toContain("Penny promised a rematch");
     expect(prompt).toContain("follow it as written");
@@ -201,68 +207,75 @@ describe("script prompt sources", () => {
     expect(p1.indexOf("### Second")).toBeLessThan(p1.indexOf("### Third"));
   });
 
-  it("deduplicates sources already emitted in chained catch-up history", () => {
+  it("always renders full current source text sorted deterministically", () => {
     const ep = episode("Giles Thorne");
     const cast = selectCast(podcast.hosts, ep.guests);
     const shared = source("s1", "Shared Doc", "SHARED FULL TEXT", 10);
-    const fresh = source("s2", "Fresh Doc", "FRESH FULL TEXT", 20);
-    const prompt = buildScriptGenerationPrompt(
+    const defaultPrompt = buildScriptGenerationPrompt(
       cast,
-      { podcast, episode: ep, sources: [shared, fresh], priorSourceIds: new Set(["s1"]) },
+      { podcast, episode: ep, sources: [shared], archivistBrief: "## Already covered\n- Part 1." },
       target,
-      true,
     );
-    expect(prompt).toContain("### Shared Doc\n(Same source as already shown in the earlier episodes' history.)");
-    expect(prompt).not.toContain("SHARED FULL TEXT");
-    expect(prompt).toContain("### Fresh Doc\nFRESH FULL TEXT");
-  });
-
-  it("keeps full source text when not chained or when interaction context is disabled", () => {
-    const ep = episode("Giles Thorne");
-    const cast = selectCast(podcast.hosts, ep.guests);
-    const shared = source("s1", "Shared Doc", "SHARED FULL TEXT", 10);
-    const unchained = buildScriptGenerationPrompt(
+    expect(defaultPrompt).toContain("SHARED FULL TEXT");
+    const optedOutPrompt = buildScriptGenerationPrompt(
       cast,
-      { podcast, episode: ep, sources: [shared], priorSourceIds: new Set(["s1"]) },
+      { podcast: { ...podcast, useInteractionContext: false }, episode: ep, sources: [shared] },
       target,
-      false,
     );
-    expect(unchained).toContain("SHARED FULL TEXT");
-    const optedOut = buildScriptGenerationPrompt(
-      cast,
-      { podcast: { ...podcast, useInteractionContext: false }, episode: ep, sources: [shared], priorSourceIds: new Set(["s1"]) },
-      target,
-      true,
-    );
-    expect(optedOut).toContain("SHARED FULL TEXT");
+    expect(optedOutPrompt).toContain("SHARED FULL TEXT");
   });
 });
 
 describe("script prompt history by mode", () => {
-  const cast = selectCast(podcast.hosts, episode("Sayri Huamán").guests);
-  const prior = [{ number: 1, episode: episode("Old", { transcript: "Penny: OLD-TRANSCRIPT" }) }];
-  const promptFor = (p: Podcast, ep: Episode, chained = false) =>
-    buildScriptGenerationPrompt(cast, { podcast: p, episode: ep, sources: [], previousEpisodes: prior }, target, chained);
+  const cast = selectCast(podcast.hosts, episode("Lucile Marchand").guests);
 
-  it("a podcast on interaction context (the default) tells a chained call the earlier episodes are in the conversation", () => {
-    const prompt = promptFor(podcast, episode("Sayri Huamán"), true);
-    expect(prompt).toContain("already in this conversation");
-    expect(prompt).not.toContain("OLD-TRANSCRIPT");
-  });
-
-  it("with no chain it falls back to the episode's notes, then to the transcripts", () => {
-    const withNotes = promptFor(podcast, episode("Sayri Huamán", { continuityNotes: "Episode 1: a promise." }));
-    expect(withNotes).toContain("Episode 1: a promise.");
-    expect(withNotes).not.toContain("OLD-TRANSCRIPT");
-    expect(promptFor(podcast, episode("Sayri Huamán"))).toContain("OLD-TRANSCRIPT");
-  });
-
-  it("a podcast that opted out only ever sees the notes, even with transcripts and a chain flag", () => {
-    const optedOut = { ...podcast, useInteractionContext: false } as Podcast;
-    const prompt = promptFor(optedOut, episode("Sayri Huamán", { continuityNotes: "Episode 1: a promise." }), true);
-    expect(prompt).toContain("Episode 1: a promise.");
-    expect(prompt).not.toContain("OLD-TRANSCRIPT");
+  it("by default shows only the Archivist continuity brief, no raw-script format note, and full sources", () => {
+    const shared = { id: "s1", title: "Paris - 2021", contents: "FULL PARIS TEXT", sourceType: "text" as const, createdAt: 1 };
+    const ep = episode("Lucile Marchand", { productionNotes: "Part 2 of 2.", continuityNotes: "LEGACY NOTES" });
+    const prompt = buildScriptGenerationPrompt(
+      cast,
+      {
+        podcast,
+        episode: ep,
+        sources: [shared],
+        archivistBrief: "## Already covered\n- Days 1-3 covered in Episode 7.",
+      },
+      target,
+    );
+    expect(prompt.startsWith("Continuity brief from earlier episodes")).toBe(true);
+    expect(prompt).toContain("Days 1-3 covered in Episode 7.");
+    expect(prompt.indexOf("Continuity brief")).toBeLessThan(prompt.indexOf("Sources:"));
+    expect(prompt).not.toContain("LEGACY NOTES");
     expect(prompt).not.toContain("already in this conversation");
-    expect(promptFor(optedOut, episode("Sayri Huamán"))).not.toContain("OLD-TRANSCRIPT");
+    expect(prompt).not.toContain("written before the current formatting rules");
+    expect(prompt).toContain("FULL PARIS TEXT");
+  });
+
+  it("by default renders Sources directly when brief is undefined", () => {
+    const ep = episode("Lucile Marchand");
+    const prompt = buildScriptGenerationPrompt(cast, { podcast, episode: ep, sources: [] }, target);
+    expect(prompt.startsWith("Sources:")).toBe(true);
+    expect(prompt).not.toContain("Continuity brief");
+    expect(prompt).not.toContain("written before the current formatting rules");
+  });
+
+  it("when useInteractionContext is false, renders continuity notes ahead of Sources and ignores archivistBrief", () => {
+    const optedOut = { ...podcast, useInteractionContext: false } as Podcast;
+    const ep = episode("Lucile Marchand", { continuityNotes: "Episode 1: a promise." });
+    const prompt = buildScriptGenerationPrompt(
+      cast,
+      { podcast: optedOut, episode: ep, sources: [], archivistBrief: "## Ignored brief\n- Ignored." },
+      target,
+    );
+    expect(prompt).toContain("Episode 1: a promise.");
+    expect(prompt.indexOf("Episode 1: a promise.")).toBeLessThan(prompt.indexOf("Sources:"));
+    expect(prompt).not.toContain("Ignored brief");
+    expect(prompt).not.toContain("already in this conversation");
+    const withoutNotes = buildScriptGenerationPrompt(
+      cast,
+      { podcast: optedOut, episode: episode("Lucile Marchand"), sources: [] },
+      target,
+    );
+    expect(withoutNotes.startsWith("Sources:")).toBe(true);
   });
 });

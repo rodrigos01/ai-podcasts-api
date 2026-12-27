@@ -81,10 +81,7 @@ describe("buildEpisodeHistoryBlock", () => {
   });
 });
 
-describe("buildCatchUpPrompt", () => {
-  const show = { id: "p", title: "Show", hosts: [{ id: "h1", name: "Penny" }] } as unknown as Podcast;
-  const prior = [{ number: 3, episode: episode("e3", 3) }];
-
+describe("buildContinuityNotesBlock", () => {
   it("shows the continuity notes only when there are some, with the guidance on how to use them", () => {
     expect(buildContinuityNotesBlock(undefined)).toBe("");
     const block = buildContinuityNotesBlock("Episode 1: a callback");

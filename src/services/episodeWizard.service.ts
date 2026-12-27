@@ -8,7 +8,7 @@ import type { PriorEpisode } from "../utils/episodeHistory";
 import type { EpisodeLength } from "../constants/lengthRanges";
 import type { Podcast } from "../schemas/podcast.schema";
 import type { Source } from "../schemas/source.schema";
-import { usesInteractionContext } from "../utils/interactionContext";
+import { usesArchivist } from "../utils/interactionContext";
 import {
   episodeWizardOptionsResponseSchema,
   episodeWizardOptionsResponseWithoutNotesSchema,
@@ -22,10 +22,10 @@ import {
 // shape is fully described by its own `episodes.length`, which Gemini's
 // structured-output schema already grammar-constrains directly.
 
-// A podcast on interaction context is not asked for notes, so its drafts don't
-// get the field; an opted-out podcast's drafts write them.
+// A podcast on Archivist (the default) is not asked for notes, so its drafts
+// don't get the field; an opted-out podcast's drafts write them.
 function draftSchemaFor(podcast: Podcast): typeof episodeWizardOptionsResponseSchema {
-  return usesInteractionContext(podcast)
+  return usesArchivist(podcast)
     ? (episodeWizardOptionsResponseWithoutNotesSchema as unknown as typeof episodeWizardOptionsResponseSchema)
     : episodeWizardOptionsResponseSchema;
 }
@@ -36,17 +36,12 @@ export async function generateSuggestions(
   length: EpisodeLength,
   previousEpisodes: PriorEpisode[],
   prompt?: string,
-  // Continue the series' stored interaction instead of sending the transcripts (the default; see continuity.ts).
-  previousInteractionId?: string,
-  priorSourceIds?: ReadonlySet<string>,
+  archivistBrief?: string,
 ): Promise<EpisodeWizardSuggestionsResponse> {
-  const alreadyShownSourceIds =
-    previousInteractionId !== undefined && usesInteractionContext(podcast) ? priorSourceIds : undefined;
   return generateText({
-    systemInstruction: episodeWizardSystemInstruction(podcast, length, previousEpisodes, previousInteractionId !== undefined),
-    prompt: buildEpisodeDraftPrompt(sources, prompt, alreadyShownSourceIds),
+    systemInstruction: episodeWizardSystemInstruction(podcast, length, previousEpisodes, archivistBrief),
+    prompt: buildEpisodeDraftPrompt(sources, prompt),
     schema: draftSchemaFor(podcast),
-    ...(previousInteractionId ? { previousInteractionId } : {}),
     label: "episode-wizard.draft",
   });
 }
@@ -59,13 +54,12 @@ export async function reviseSuggestions(
   targetSuggestionIndex: number,
   targetEpisodeIndex: number | undefined,
   instruction: string,
-  previousInteractionId?: string,
+  archivistBrief?: string,
 ): Promise<EpisodeWizardSuggestionsResponse> {
   return generateText({
-    systemInstruction: episodeWizardSystemInstruction(podcast, length, previousEpisodes, previousInteractionId !== undefined),
+    systemInstruction: episodeWizardSystemInstruction(podcast, length, previousEpisodes, archivistBrief),
     prompt: buildEpisodeRevisePrompt(suggestions, targetSuggestionIndex, targetEpisodeIndex, instruction),
     schema: draftSchemaFor(podcast),
-    ...(previousInteractionId ? { previousInteractionId } : {}),
     label: "episode-wizard.revise",
   });
 }

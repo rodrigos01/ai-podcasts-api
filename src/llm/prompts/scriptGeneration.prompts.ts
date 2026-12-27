@@ -1,14 +1,9 @@
 import type { Episode } from "../../schemas/episode.schema";
 import type { Podcast } from "../../schemas/podcast.schema";
 import type { Source } from "../../schemas/source.schema";
-import type { PriorEpisode } from "../../utils/episodeHistory";
-import { usesInteractionContext } from "../../utils/interactionContext";
-import {
-  buildChainedHistoryNote,
-  buildContinuityNotesBlock,
-  buildEpisodeHistoryBlock,
-  extraInstructionsSection,
-} from "./episodeHistory.prompts";
+import { usesArchivist } from "../../utils/interactionContext";
+import { buildArchivistBriefBlock } from "./archivist.prompts";
+import { buildContinuityNotesBlock, extraInstructionsSection } from "./episodeHistory.prompts";
 import { speakerLabel, type Cast, type Speaker } from "../../services/episodeGeneration/speakerSelection";
 import { sortSources } from "../../utils/sourceOrder";
 
@@ -16,10 +11,8 @@ export interface ScriptGenerationContext {
   podcast: Podcast;
   episode: Episode;
   sources: Source[];
-  /** Earlier transcripts, for a podcast on interaction context whose chain could not be built. */
-  previousEpisodes?: PriorEpisode[];
-  /** Source IDs already emitted in the chained catch-up history so split episodes don't resend full text. */
-  priorSourceIds?: ReadonlySet<string>;
+  /** Tailored continuity brief written by the cached Archivist call (default path). */
+  archivistBrief?: string;
 }
 
 export interface WordTarget {
@@ -200,47 +193,26 @@ ${HISTORY_IS_NOT_A_TEMPLATE_RULE}
 `;
 }
 
-/** Added to the production notes whenever the writer sees earlier scripts: they are history only, not a model for how to write. */
-const EARLIER_SCRIPTS_FORMAT_NOTE = `The earlier episodes' scripts were written before the current formatting rules and do not follow them \
-(they use markdown, lists, parenthetical asides and long turns). Use them only for what happened in them, never as \
-a model for how to write: follow the rules in the system instruction.`;
-
 export function buildScriptGenerationPrompt(
   cast: Cast,
   ctx: ScriptGenerationContext,
   wordTarget: WordTarget,
-  chained = false,
 ): string {
   const minutes = Math.round((wordTarget.min + wordTarget.max) / 2 / WORDS_PER_MINUTE);
   const guest = cast.speakers.find((s) => !s.isHost);
   const guestBlock = guest
     ? `\n\nThe guest for this episode is ${guest.name} and here's their bio: ${guest.persona}`
     : "";
-  const hasHistory = chained || (ctx.previousEpisodes?.length ?? 0) > 0;
-  const productionNotes = [
-    ctx.episode.productionNotes,
-    hasHistory ? EARLIER_SCRIPTS_FORMAT_NOTE : undefined,
-  ]
-    .filter(Boolean)
-    .join("\n");
-  const draft = `Title: ${ctx.episode.title}\nTopics: ${ctx.episode.topics}${productionNotes ? `\nProduction notes: ${productionNotes}` : ""
+  const draft = `Title: ${ctx.episode.title}\nTopics: ${ctx.episode.topics}${ctx.episode.productionNotes ? `\nProduction notes: ${ctx.episode.productionNotes}` : ""
     }`;
 
   const [a, b] = cast.speakers;
-  // The writer never sees the earlier episodes, only the notes the draft call
-  // wrote for this one (episodeWizard.prompts.ts).
-  // A podcast on interaction context (the default) continues the series' stored
-  // interaction, so a note says the earlier episodes are already in the
-  // conversation. If no chain could be built, the episode's own notes stand in
-  // when it has any, else the transcripts go in the prompt. A podcast that
-  // opted out never shows the writer the earlier episodes, only the notes the
-  // draft call wrote for this one (episodeWizard.prompts.ts).
-  const history = usesInteractionContext(ctx.podcast)
-    ? chained
-      ? buildChainedHistoryNote()
-      : ctx.episode.continuityNotes
-        ? buildContinuityNotesBlock(ctx.episode.continuityNotes)
-        : buildEpisodeHistoryBlock(ctx.previousEpisodes ?? [], ctx.podcast)
+  // By default (usesArchivist), the writer receives only the compact Continuity
+  // Brief from the cached Archivist call — never raw earlier transcripts or
+  // earlier sources. A podcast with `useInteractionContext: false` stays on
+  // legacy continuity notes written by the draft call (episodeWizard.prompts.ts).
+  const history = usesArchivist(ctx.podcast)
+    ? buildArchivistBriefBlock(ctx.archivistBrief)
     : buildContinuityNotesBlock(ctx.episode.continuityNotes);
   const historySection = history
     ? `${history}
@@ -251,11 +223,8 @@ host personas, so prioritize the details in the system instructions above past e
 `
     : "";
 
-  const alreadyShownSourceIds =
-    usesInteractionContext(ctx.podcast) && chained ? ctx.priorSourceIds : undefined;
-
   return `${historySection}Sources:
-${sourceBlock(ctx.sources, alreadyShownSourceIds)}
+${sourceBlock(ctx.sources)}
 
 Write the script for an episode based on the sources above, following this draft:
 ${draft}${guestBlock}

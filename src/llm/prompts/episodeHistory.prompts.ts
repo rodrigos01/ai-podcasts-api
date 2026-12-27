@@ -20,7 +20,7 @@ this episode's topics call for it. Don't recap earlier episodes unless the show'
 /** The sources each earlier episode was written from, by episode id. */
 export type SourcesByEpisode = ReadonlyMap<string, Source[]>;
 
-function formatTranscripts(previousEpisodes: PriorEpisode[], podcast: Podcast, sources?: SourcesByEpisode): string {
+export function formatTranscripts(previousEpisodes: PriorEpisode[], podcast: Podcast, sources?: SourcesByEpisode): string {
   const shown = new Set<string>();
   return previousEpisodes
     .map((prior) => {
@@ -91,35 +91,4 @@ ${notes}
 Treat the details in these notes as exact: they are what the earlier episodes established, so don't change \
 them. Where the notes give the show's formula (opening and closing lines, sign-offs, segment names, rituals), \
 follow it as written. Use these notes${CONTINUITY_GUIDANCE}`;
-}
-
-/**
- * The message of a catch-up call: it carries the earlier transcripts into the
- * conversation (so a chain can be rebuilt after an episode changed) and asks
- * for nothing but an acknowledgement. The guidance on how to use them comes
- * with the real call that continues from it (`buildChainedHistoryNote`).
- */
-export function buildCatchUpPrompt(
-  previousEpisodes: PriorEpisode[],
-  podcast: Podcast,
-  sources?: SourcesByEpisode,
-): string {
-  const withSources = sources !== undefined && [...sources.values()].some((list) => list.length > 0);
-  return `Previous episodes of this podcast, oldest first, with their full transcripts${withSources ? " and the sources each was written from" : ""}:
-
-${formatTranscripts(previousEpisodes, podcast, sources)}
-
-These episodes are the history of the show so far${withSources ? ", and the sources are what that history was written from, so what they cover has already been covered" : ""}; the next messages build on them. Reply with just "Understood."`;
-}
-
-/**
- * What stands in for the history block when the earlier episodes reach the
- * model through the conversation it continues (interaction context — see
- * services/episodeGeneration/continuity.ts) instead of being pasted into the
- * prompt. The guidance is the same text the block carries, so a chained call
- * is told how to use the history exactly as an unchained one is.
- */
-export function buildChainedHistoryNote(): string {
-  return `The earlier episodes of this podcast, oldest first, are already in this conversation, with the full \
-script of each. Use them${CONTINUITY_GUIDANCE}`;
 }

@@ -8,7 +8,7 @@ import {
   listEpisodes,
   updateEpisode,
 } from "../data/episode.repository";
-import { MAX_HISTORY_EPISODES } from "../constants/episodeHistory";
+import { MAX_ARCHIVIST_HISTORY_EPISODES, MAX_HISTORY_EPISODES } from "../constants/episodeHistory";
 import { getSource } from "../data/source.repository";
 import { requireUserId } from "../middleware/requireAuth";
 import { type Episode, episodeCreateRequestSchema, episodeUpdateSchema } from "../schemas/episode.schema";
@@ -17,9 +17,13 @@ import {
   episodeWizardOptionsRequestSchema,
   episodeWizardReviseRequestSchema,
 } from "../schemas/wizard.schema";
+import {
+  writeWizardDraftArchivistBrief,
+  writeWizardReviseArchivistBrief,
+} from "../services/episodeGeneration/archivist.service";
 import { ensureGenerationRunning, runEpisodeGeneration } from "../services/episodeGeneration/orchestrator";
-import { withContinuity } from "../services/episodeGeneration/continuity";
 import * as episodeWizardService from "../services/episodeWizard.service";
+import { usesArchivist } from "../utils/interactionContext";
 import { prepareHostsForUpdate, withVoicePrompt } from "../utils/voicePrompt";
 import { requireOwnedPodcast } from "../services/podcastAccess";
 import { HttpError } from "../utils/HttpError";
@@ -50,21 +54,44 @@ export async function wizardOptions(req: Request, res: Response) {
     await Promise.all(input.sourceIds.map((sourceId) => getSource(podcastId, sourceId)))
   ).filter((s): s is NonNullable<typeof s> => s !== null);
 
-  const priorEpisodes = await getPriorEpisodes(podcastId, undefined, MAX_HISTORY_EPISODES);
-  const { result } = await withContinuity(podcast, priorEpisodes, null, ({ previousEpisodes, previousInteractionId }) => {
-    const priorSourceIds = previousInteractionId
-      ? new Set(priorEpisodes.flatMap(({ episode: prior }) => prior.sourceIds))
-      : undefined;
-    return episodeWizardService.generateSuggestions(
+  let result: EpisodeWizardSuggestionsResponse;
+  if (usesArchivist(podcast)) {
+    const priorEpisodes = await getPriorEpisodes(podcastId, undefined, MAX_ARCHIVIST_HISTORY_EPISODES);
+    let archivistBrief: string | undefined;
+    if (priorEpisodes.length > 0) {
+      try {
+        archivistBrief = await writeWizardDraftArchivistBrief(
+          podcast,
+          sources,
+          input.length,
+          priorEpisodes,
+          input.prompt,
+        );
+      } catch (err) {
+        console.warn(
+          `Writing archivist continuity brief for wizard draft on ${podcastId} failed; drafting without a brief.`,
+          err,
+        );
+      }
+    }
+    result = await episodeWizardService.generateSuggestions(
       podcast,
       sources,
       input.length,
-      previousEpisodes,
+      [],
       input.prompt,
-      previousInteractionId,
-      priorSourceIds,
+      archivistBrief,
     );
-  });
+  } else {
+    const priorEpisodes = await getPriorEpisodes(podcastId, undefined, MAX_HISTORY_EPISODES);
+    result = await episodeWizardService.generateSuggestions(
+      podcast,
+      sources,
+      input.length,
+      priorEpisodes,
+      input.prompt,
+    );
+  }
   // Voice-design session for this wizard run — see voiceDesign.service.ts.
   res.json({
     sessionId: randomUUID(),
@@ -77,19 +104,51 @@ export async function wizardRevise(req: Request, res: Response) {
   const podcastId = requireParam(req.params, "podcastId");
   const podcast = await requireOwnedPodcast(podcastId, requireUserId(req));
   const input = episodeWizardReviseRequestSchema.parse(req.body);
-  const priorEpisodes = await getPriorEpisodes(podcastId, undefined, MAX_HISTORY_EPISODES);
-  const { result } = await withContinuity(podcast, priorEpisodes, null, ({ previousEpisodes, previousInteractionId }) =>
-    episodeWizardService.reviseSuggestions(
+
+  let result: EpisodeWizardSuggestionsResponse;
+  if (usesArchivist(podcast)) {
+    const priorEpisodes = await getPriorEpisodes(podcastId, undefined, MAX_ARCHIVIST_HISTORY_EPISODES);
+    let archivistBrief: string | undefined;
+    if (priorEpisodes.length > 0) {
+      try {
+        archivistBrief = await writeWizardReviseArchivistBrief(
+          podcast,
+          input.suggestions,
+          input.length,
+          input.targetSuggestionIndex,
+          input.targetEpisodeIndex,
+          input.instruction,
+          priorEpisodes,
+        );
+      } catch (err) {
+        console.warn(
+          `Writing archivist continuity brief for wizard revise on ${podcastId} failed; revising without a brief.`,
+          err,
+        );
+      }
+    }
+    result = await episodeWizardService.reviseSuggestions(
       podcast,
       input.suggestions,
       input.length,
-      previousEpisodes,
+      [],
       input.targetSuggestionIndex,
       input.targetEpisodeIndex,
       input.instruction,
-      previousInteractionId,
-    ),
-  );
+      archivistBrief,
+    );
+  } else {
+    const priorEpisodes = await getPriorEpisodes(podcastId, undefined, MAX_HISTORY_EPISODES);
+    result = await episodeWizardService.reviseSuggestions(
+      podcast,
+      input.suggestions,
+      input.length,
+      priorEpisodes,
+      input.targetSuggestionIndex,
+      input.targetEpisodeIndex,
+      input.instruction,
+    );
+  }
   res.json({
     sessionId: input.sessionId ?? randomUUID(),
     ...(podcast.languageCode ? { languageCode: podcast.languageCode } : {}),
